@@ -1,70 +1,108 @@
 package hiberinate;
 
-import java.io.BufferedInputStream;
 import java.io.Serializable;
 import java.util.HashSet;
 import java.util.Set;
 
-import org.omg.CORBA.PRIVATE_MEMBER;
-import org.omg.CORBA.PUBLIC_MEMBER;
+public class Employee implements Serializable {
 
-import com.sun.jndi.ldap.ManageReferralControl;
-
-import jdk.internal.dynalink.beans.StaticClass;
-
-public class Employee 
-
-	
-     implements Serializable{
-    	 
-    	 private static final long serialVersionUID=48L;
+    private static final long serialVersionUID = 48L;
     private Integer id;
-    private String  name;
-    private String  pass;
+    private String name;
+    private String pass;
     private double salary;
     private Manager manager;
-    private Set<Attend>attends=new HashSet<Attend>();
-    private Set<Payment>payments=new HashSet<Payments>();
+    private Set<Attend> attends = new HashSet<Attend>();
+    private Set<Payment> payments = new HashSet<Payment>();
+
     public Employee() {
-    	
-    	
-    	
-    }   
-    
-}
-    
-    
-     
-	
+    }
 
-	@Override
-	protected Object clone() throws CloneNotSupportedException {
-		// TODO Auto-generated method stub
-		return super.clone();
-	}
+    public Integer getId() {
+        return id;
+    }
 
-	@Override
-	public boolean equals(Object arg0) {
-		// TODO Auto-generated method stub
-		return super.equals(arg0);
-	}
+    public void setId(Integer id) {
+        this.id = id;
+    }
 
-	@Override
-	protected void finalize() throws Throwable {
-		// TODO Auto-generated method stub
-		super.finalize();
-	}
+    public String getName() {
+        return name;
+    }
 
-	@Override
-	public int hashCode() {
-		// TODO Auto-generated method stub
-		return super.hashCode();
-	}
+    public void setName(String name) {
+        this.name = name;
+    }
 
-	@Override
-	public String toString() {
-		// TODO Auto-generated method stub
-		return super.toString();
-	}
+    public String getPass() {
+        return pass;
+    }
 
+    public void setPass(String pass) {
+        this.pass = pass;
+    }
+
+    public double getSalary() {
+        return salary;
+    }
+
+    public void setSalary(double salary) {
+        this.salary = salary;
+    }
+
+    public Manager getManager() {
+        return manager;
+    }
+
+    public void setManager(Manager manager) {
+        this.manager = manager;
+    }
+
+    public Set<Attend> getAttends() {
+        return attends;
+    }
+
+    public void setAttends(Set<Attend> attends) {
+        this.attends = attends;
+    }
+
+    public Set<Payment> getPayments() {
+        return payments;
+    }
+
+    public void setPayments(Set<Payment> payments) {
+        this.payments = payments;
+    }
+
+    @Override
+    public boolean equals(Object obj) {
+        if (this == obj) {
+            return true;
+        }
+        if (obj == null || getClass() != obj.getClass()) {
+            return false;
+        }
+        Employee other = (Employee) obj;
+        return id != null && id.equals(other.id);
+    }
+
+    @Override
+    public int hashCode() {
+        return id != null ? id.hashCode() : 0;
+    }
+
+    @Override
+    public String toString() {
+        return "Employee [id=" + id + ", name=" + name + ", salary=" + salary + "]";
+    }
+
+    public static void main(String[] args) {
+        Employee employee = new Employee();
+        employee.setId(1);
+        employee.setName("张三");
+        employee.setPass("123456");
+        employee.setSalary(5000.0);
+
+        System.out.println("Employee 创建成功：" + employee);
+    }
 }
