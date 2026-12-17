@@ -1,0 +1,94 @@
+import { createRouter, createWebHistory, type RouteRecordRaw } from 'vue-router'
+import { ElMessage } from 'element-plus'
+import { useAuthStore } from '@/stores/auth'
+
+const routes: RouteRecordRaw[] = [
+  {
+    path: '/login',
+    name: 'Login',
+    component: () => import('@/views/login/index.vue'),
+    meta: { public: true, title: '登录' }
+  },
+  {
+    path: '/',
+    component: () => import('@/layout/index.vue'),
+    redirect: '/dashboard',
+    children: [
+      {
+        path: 'dashboard',
+        name: 'Dashboard',
+        component: () => import('@/views/dashboard/index.vue'),
+        meta: { title: '首页' }
+      },
+      {
+        path: 'system/users',
+        name: 'SystemUsers',
+        component: () => import('@/views/system/user/index.vue'),
+        meta: { title: '用户管理', permission: 'system:user:list' }
+      },
+      {
+        path: 'system/roles',
+        name: 'SystemRoles',
+        component: () => import('@/views/system/role/index.vue'),
+        meta: { title: '角色管理', permission: 'system:role:list' }
+      },
+      {
+        path: 'system/orgs',
+        name: 'SystemOrgs',
+        component: () => import('@/views/system/org/index.vue'),
+        meta: { title: '组织与站点', permission: 'system:org:list' }
+      },
+      {
+        path: 'system/dicts',
+        name: 'SystemDicts',
+        component: () => import('@/views/system/dict/index.vue'),
+        meta: { title: '数据字典', permission: 'system:dict:list' }
+      },
+      {
+        path: 'system/audit-logs',
+        name: 'SystemAuditLogs',
+        component: () => import('@/views/system/audit/index.vue'),
+        meta: { title: '审计日志', permission: 'system:audit:list' }
+      }
+    ]
+  },
+  {
+    path: '/:pathMatch(.*)*',
+    redirect: '/dashboard'
+  }
+]
+
+const router = createRouter({
+  history: createWebHistory(),
+  routes
+})
+
+router.beforeEach(async (to) => {
+  document.title = to.meta.title ? `${to.meta.title} - 混凝土智力工厂平台` : '混凝土智力工厂平台'
+  const auth = useAuthStore()
+  if (to.meta.public) {
+    if (to.path === '/login' && auth.token) {
+      return '/'
+    }
+    return true
+  }
+  if (!auth.token) {
+    return { path: '/login', query: { redirect: to.fullPath } }
+  }
+  if (!auth.loaded) {
+    try {
+      await auth.fetchMe()
+    } catch {
+      auth.clearLocal()
+      return { path: '/login', query: { redirect: to.fullPath } }
+    }
+  }
+  const permission = to.meta.permission as string | undefined
+  if (permission && !auth.hasPerm(permission)) {
+    ElMessage.warning('无权限访问该页面')
+    return '/dashboard'
+  }
+  return true
+})
+
+export default router
