@@ -1,0 +1,197 @@
+混凝土智力工厂平台 · 定时代码审查报告
+审查日期：2026-12-19
+审查方式：只读审查（未修改任何业务代码）
+
+====================================================================
+一、Git 状态与审查范围
+====================================================================
+- 当前分支：trae/agent-5a39db1883342eb2
+- 最新提交：2be7c37 feat: update workspace（较上次交付时的 e97070b init 新增提交，包含全部 M0 工程与文档变更）
+- 工作区状态：干净（git status 无未提交/未跟踪变更）
+- 审查范围：
+  1. 后端：backend/src/main/java 全部 M0 代码（common、framework、modules/system）、Flyway 迁移脚本、application.yml、pom.xml、Dockerfile；
+  2. 前端：frontend/src 全部页面/路由/状态/请求封装、vite.config.ts、nginx.conf、Dockerfile；
+  3. 部署与文档：docker-compose.yml、.env.example、README.md、docs/技术方案-v0.1.md。
+- 重点覆盖：鉴权/越权、SQL 注入、密钥与口令硬编码、多站点/多租户隔离、事务与并发、逻辑错误、前端权限控制、构建与测试。
+
+====================================================================
+二、构建与测试验证结果
+====================================================================
+- 后端：`mvn -B -o test` 通过，Tests run: 14, Failures: 0, Errors: 0, Skipped: 0，BUILD SUCCESS。
+- 前端：`npm ci` 后 `npm run build` 通过（vue-tsc 无类型错误，Vite 构建成功；仅 Element Plus 主包体积提示）。
+- Docker：当前环境无 Docker，未执行 `docker compose up --build` 实测（仅静态检查 Dockerfile / compose / nginx 配置）。
+- SQL 注入：未发现注入点。JPA Specification/Criteria 与 NamedParameterJdbcTemplate 均使用参数绑定，未发现拼接用户输入的原生 SQL。
+
+====================================================================
+三、问题清单
+====================================================================
+
+【高-01】用户管理可越权分配 ADMIN 等高权限角色（垂直越权）
+严重级别：高
+文件位置：
+  - backend/src/main/java/com/concrete/platform/modules/system/service/UserService.java:126,141,152,170,249-262
+  - backend/src/main/java/com/concrete/platform/modules/system/controller/UserController.java:52-62
+  - backend/src/main/java/com/concrete/platform/modules/system/controller/RoleController.java:39-42
+问题描述：
+  创建/编辑用户时，validateRoleIds() 只校验角色是否存在且属于当前租户，未校验操作人是否有权授予这些角色，也未限制非管理员授予内置 ADMIN 角色（id=1）。
+  任意拥有 system:user:create 或 system:user:update 权限的用户（例如按需配置的站点管理员角色）都可以在新建用户或编辑自己时提交 roleIds:[1]，使目标用户（或自己）获得 ADMIN 角色；UserAuthService 对 ADMIN 角色直接授予全部启用权限与 ALL 数据范围，导致越权成为平台管理员并突破站点隔离。
+  此外 GET /api/system/roles/options 对所有已登录用户返回全部启用角色（含 ADMIN），为上述越权提供了便利。
+建议：
+  1) 服务端增加角色授予边界校验：非 ADMIN 不得授予 ADMIN 角色；可授予角色的权限集合必须是操作人自身权限的子集；可增加独立权限 system:user:assign-role 控制角色分配。
+  2) /roles/options 按操作人可授予范围过滤。
+  3) 增加“仅有 user:update 的站点角色尝试给自己/他人分配 ADMIN 应返回 403”的集成测试。
+
+【高-02】角色管理缺少权限边界校验，可自提权
+严重级别：高
+文件位置：
+  - backend/src/main/java/com/concrete/platform/modules/system/service/RoleService.java:66-92,96-136,172-185
+  - backend/src/main/java/com/concrete/platform/modules/system/controller/RoleController.java:44-62
+问题描述：
+  角色创建/编辑只要求具备 system:role:create/update 权限并校验 permissionIds 存在，未校验操作人自身权限范围，也未禁止编辑自己当前持有的角色。
+  因此任何被授予 role:update 的自定义角色，都可以把自己的角色改为包含全部权限并设置 data_scope=ALL；由于每次请求都会从数据库重新加载权限，修改后下一次请求立即生效，形成自提权。role:create 也可创建全权限角色，配合高-01 的角色分配问题可进一步接管管理员权限。
+建议：
+  1) 角色与权限管理建议限定为 ADMIN 或独立的高权限管理角色；或强制“不能授予超出自身权限范围的权限/数据范围”。
+  2) 禁止用户修改自己当前持有的角色（或至少禁止提升自身权限与数据范围）。
+  3) 增加越权编辑角色、越权创建角色的回归测试。
+
+【高-03】默认 JWT 签名密钥硬编码在配置与编排文件中
+严重级别：高
+文件位置：
+  - backend/src/main/resources/application.yml:34
+  - docker-compose.yml:33
+  - .env.example:13
+问题描述：
+  默认密钥 concrete-platform-dev-jwt-secret-change-me-in-production-2026! 直接写入仓库并作为 application.yml 与 docker-compose 的默认值。JwtService 仅校验密钥长度不少于 32 字节，该默认值满足要求，启动不会告警或失败。
+  若部署时未显式设置 APP_JWT_SECRET，任何能看到仓库的人都可以使用该密钥自行签发 HS384 JWT（sub=1、iss=concrete-platform、任意 exp），JwtAuthenticationFilter 会按 userId=1 加载管理员用户，从而直接伪造管理员登录态接管后台。
+建议：
+  1) 移除生产可用的默认密钥；在非 dev/test profile 下检测到默认值或缺失时启动失败（fail-fast）。
+  2) docker-compose 改为 `${APP_JWT_SECRET:?APP_JWT_SECRET must be set}`，不提供回退默认值。
+  3) 密钥通过环境变量/密钥管理服务注入，并在部署文档中要求首次部署前生成随机强密钥与轮换方案。
+
+【高-04】默认管理员口令硬编码，默认部署即可被已知口令登录
+严重级别：高
+文件位置：
+  - backend/src/main/resources/db/migration/V2__seed_data.sql:2,42-43
+  - README.md:83
+  - docker-compose.yml:30-33
+问题描述：
+  Flyway 初始化脚本写入了已知口令 Admin@123456 的 BCrypt 哈希，并注释明文口令；系统没有首次登录强制改密或初始化设置流程。使用默认 docker compose 启动后，任何知道仓库内容的人都可以用 admin / Admin@123456 登录管理员账号。
+  虽然 README 提示生产必须修改，但安全默认值缺失，容易在部署时遗漏。
+建议：
+  1) 初始管理员口令改为启动时通过环境变量提供，或首次启动生成一次性随机口令并只在启动日志/初始化命令中展示；未初始化时禁止默认口令登录。
+  2) 增加 must_change_password 标记，首次登录强制修改密码，并补齐自助改密能力。
+  3) 生产部署检查清单中禁止使用默认口令，并补充测试覆盖。
+
+【高-05】审计日志查询缺少租户与站点数据范围过滤（跨站/跨租户信息泄露）
+严重级别：高
+文件位置：
+  - backend/src/main/java/com/concrete/platform/modules/system/service/AuditLogService.java:69-104
+  - backend/src/main/resources/db/migration/V1__init_schema.sql:150-170
+  - backend/src/main/java/com/concrete/platform/modules/system/entity/SysAuditLog.java
+问题描述：
+  AuditLogService.page() 的查询条件仅包含 keyword/module/result/startTime/endTime，没有 tenant_id 过滤，也没有按当前登录用户的数据范围（ALL/SITE/SELF）过滤；sys_audit_log 表本身也没有 site_id 字段。
+  因此任意被授予 system:audit:list 的非全局角色都可以查看所有站点、所有租户的审计日志（包含用户名、IP、请求参数等敏感信息），违反 AC-06「站点账号不可跨站查看」与 Q-16 多租户预留要求；审计记录写入时也未记录站点维度，后续无法补做站点隔离。
+建议：
+  1) sys_audit_log 增加 site_id 字段并在 AuditLogService.record() 中从当前 LoginUser 写入（登录失败可按目标用户站点或置空处理）。
+  2) page() 始终按当前租户 tenant_id 过滤，并按 data_scope 过滤：ALL 全部、SITE 仅本站、SELF 仅本人。
+  3) 增加站点范围角色调用审计日志接口的隔离测试。
+
+【中-06】编辑内置 ADMIN 角色会清空其权限关联数据
+严重级别：中
+文件位置：
+  - backend/src/main/java/com/concrete/platform/modules/system/service/RoleService.java:123-135
+  - frontend/src/views/system/role/index.vue:93,239-246
+问题描述：
+  前端编辑内置角色时隐藏权限树，并在提交时固定发送 permissionIds: []；后端 RoleService.update() 对内置角色未忽略 permissionIds，执行 replaceRolePermissions(roleId, [])，会把 sys_role_permission 中 ADMIN 角色的全部权限映射删除。
+  目前管理员仍能正常使用是因为 UserAuthService 对角色编码 ADMIN 做了“直接加载全部启用权限”的特殊处理，但数据库关联数据已被破坏；后续若移除该特殊分支或依赖 role_permission 做统计/展示，将出现管理员权限异常。
+建议：
+  1) 后端对内置 ADMIN 角色忽略请求中的 permissionIds（或强制保持全部权限），不执行删除/重建。
+  2) 前端内置角色编辑时不要提交空 permissionIds。
+  3) 增加“编辑内置 ADMIN 角色后其权限映射保持不变”的测试。
+
+【中-07】重置密码后已有 JWT 仍可继续访问
+严重级别：中
+文件位置：
+  - backend/src/main/java/com/concrete/platform/modules/system/service/UserService.java:196-203
+  - backend/src/main/java/com/concrete/platform/framework/security/JwtService.java:33-46
+  - backend/src/main/java/com/concrete/platform/framework/security/JwtAuthenticationFilter.java:44-54
+问题描述：
+  JWT 仅包含 jti、sub、username、iss、exp，鉴权时只校验签名、黑名单和用户启用状态，没有 token 版本/密码修改时间校验。管理员重置用户密码后，旧令牌在有效期（默认 480 分钟）内仍然有效；若密码泄露后重置密码，攻击者仍可使用旧令牌继续访问。
+建议：
+  1) sys_user 增加 token_version（或 password_changed_at），JWT 写入对应声明，过滤器加载用户时比对，不一致则拒绝。
+  2) 重置密码/修改密码/强制下线时递增 token_version 或按用户维度撤销令牌。
+  3) 增加“重置密码后旧令牌返回 401”的测试，并评估缩短令牌有效期。
+
+【中-08】登出黑名单仅单实例内存实现，重启或多实例下失效
+严重级别：中
+文件位置：
+  - backend/src/main/java/com/concrete/platform/framework/security/TokenBlacklist.java:15-44
+  - backend/src/main/java/com/concrete/platform/modules/system/service/AuthService.java:92-99
+  - README.md:152
+问题描述：
+  登出仅把 jti 放入本机 ConcurrentHashMap；服务重启后黑名单丢失，旧令牌在过期前仍可继续使用；多实例部署时实例间不共享，请求落到其他实例即可绕过登出。README 已将其列为已知限制，但仍是安全风险；另外过期条目仅在 revoke() 或命中 isRevoked() 时清理，长期运行存在无界增长隐患。
+建议：
+  1) 使用 Redis/数据库存储撤销列表，或采用 token_version 方案（可与中-07 合并解决）。
+  2) 若 MVP 阶段接受单实例限制，应形成书面风险确认，并增加容量上限/定时清理。
+  3) 配合缩短访问令牌有效期。
+
+【中-09】登录接口无失败次数限制、锁定或验证码
+严重级别：中
+文件位置：
+  - backend/src/main/java/com/concrete/platform/modules/system/service/AuthService.java:60-79
+问题描述：
+  登录失败只记录审计日志并返回 401，没有按账号或 IP 的失败计数、退避、锁定或验证码机制，可被无限次暴力尝试/撞库。README 提到依赖 Q-07 安全要求确认，但基础防护缺失。
+建议：
+  1) 增加可配置的登录失败次数限制与临时锁定/指数退避（按账号+IP），失败计数可存数据库或缓存。
+  2) 审计日志增加告警或监控指标；必要时增加验证码。
+  3) 补充相应测试，并在 Q-07 确认后按等保要求细化。
+
+【中-10】组织层级与用户 site_id 一致性约束不足，可能破坏站点隔离语义
+严重级别：中
+文件位置：
+  - backend/src/main/java/com/concrete/platform/modules/system/service/UserService.java:227-246
+  - backend/src/main/java/com/concrete/platform/modules/system/service/OrgService.java:90-156
+问题描述：
+  1) resolveOrgAndSite() 仅检查直接父节点是否为 SITE；若部门嵌套在部门之下，未显式传 siteId 时解析结果为 null，导致用户不属于任何站点，SITE 范围角色查询为空或数据归属异常。
+  2) 用户编辑时未校验 orgId 与 siteId 的归属一致性，管理员可把站点 A 的组织与站点 B 的 siteId 组合到同一用户。
+  3) OrgService 创建/编辑未校验父子类型关系（GROUP→SITE→DEPARTMENT），且允许把已被用户 site_id 引用的 SITE 组织改成其他类型或移动到其他父节点，可能造成 site_id 指向非站点组织，破坏后续站点隔离判断。
+建议：
+  1) 沿父链向上解析最近 SITE 作为 site_id；强制校验所选组织属于所选站点。
+  2) 限制组织层级类型（GROUP 下为 SITE，SITE 下为 DEPARTMENT），禁止修改被引用的 SITE 类型/归属。
+  3) 增加嵌套部门、跨站组织/站点组合、修改站点类型的测试。
+
+【中-11】前端与 Nginx 缺少安全响应头，Token 存放在 localStorage
+严重级别：中
+文件位置：
+  - frontend/nginx.conf:1-27
+  - frontend/src/utils/auth.ts:1-14
+  - frontend/src/api/request.ts:15-22
+问题描述：
+  Nginx 未配置 CSP、X-Frame-Options、X-Content-Type-Options、Referrer-Policy 等安全响应头；JWT 保存在 localStorage 中，任何前端 XSS 均可读取并外传令牌，结合令牌 8 小时有效期与无服务端主动撤销能力（见中-07/中-08）影响较大。当前未配置 HTTPS（可能由外部网关终止），若直接暴露 80 端口则令牌明文传输。
+建议：
+  1) Nginx 增加安全响应头（至少 X-Content-Type-Options、X-Frame-Options、Referrer-Policy、CSP），并明确 HTTPS 终止方案与 HSTS。
+  2) 评估使用 HttpOnly + SameSite Cookie 保存会话令牌，或缩短令牌有效期并配合刷新/撤销机制。
+  3) 生产部署时限制后端/数据库端口仅内网访问。
+
+【低-12】角色权限树使用 check-strictly，可产生无父菜单的孤立按钮权限
+严重级别：低
+文件位置：
+  - frontend/src/views/system/role/index.vue:95-100
+问题描述：
+  el-tree 使用 check-strictly 独立勾选，只勾选按钮权限（如 system:user:create）而不勾选对应菜单权限（system:user:list）时，后端保存成功，但前端菜单不显示、路由守卫也会拦截，形成难以排查的配置错误。
+建议：
+  勾选子权限时自动勾选父级菜单（或后端校验按钮权限必须包含其父菜单权限）；保存后给出提示。
+
+【低-13】README 中 Git 状态说明已过期
+严重级别：低
+文件位置：
+  - README.md:159-161
+问题描述：
+  README 仍写“未提交、未推送，改动保留在工作区”，但当前仓库已存在提交 2be7c37（feat: update workspace）且工作区干净，文档与实际 Git 状态不一致。
+建议：
+  更新 README 的 Git 状态描述，或移除易过期的状态段落，改为交付时口头/报告说明。
+
+====================================================================
+四、审查结论
+====================================================================
+存在 5 个高危问题（越权分配角色、角色管理自提权、默认 JWT 密钥硬编码、默认管理员口令硬编码、审计日志跨站/跨租户隔离缺失）及多个中低风险问题，本次代码检查不通过。建议优先修复高-01 至高-05，并补充对应自动化回归测试后复检。
