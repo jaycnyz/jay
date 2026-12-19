@@ -86,13 +86,15 @@ public class OrgService {
             throw BizException.conflict("组织编码已存在");
         }
         Long parentId = request.parentId();
+        SysOrg parent = null;
         if (parentId != null) {
-            SysOrg parent = orgRepository.findByIdAndTenantId(parentId, tenantId)
+            parent = orgRepository.findByIdAndTenantId(parentId, tenantId)
                     .orElseThrow(() -> BizException.badRequest("上级组织不存在"));
             assertParentAllowed(current, parent);
         } else if (!current.isAllScope()) {
             throw BizException.forbidden("仅全局数据范围用户可创建根组织");
         }
+        validateHierarchy(parent, orgType);
         if (!current.isAllScope() && (SystemConstants.ORG_TYPE_GROUP.equals(orgType)
                 || SystemConstants.ORG_TYPE_SITE.equals(orgType))) {
             throw BizException.forbidden("仅全局数据范围用户可创建集团或站点");
@@ -128,8 +130,9 @@ public class OrgService {
         if (Objects.equals(parentId, id)) {
             throw BizException.badRequest("上级组织不能是自身");
         }
+        SysOrg parent = null;
         if (parentId != null) {
-            SysOrg parent = orgRepository.findByIdAndTenantId(parentId, org.getTenantId())
+            parent = orgRepository.findByIdAndTenantId(parentId, org.getTenantId())
                     .orElseThrow(() -> BizException.badRequest("上级组织不存在"));
             if (isDescendant(parentId, id, org.getTenantId())) {
                 throw BizException.badRequest("上级组织不能是自身的下级组织");
@@ -137,6 +140,17 @@ public class OrgService {
             assertParentAllowed(current, parent);
         } else if (!current.isAllScope()) {
             throw BizException.forbidden("仅全局数据范围用户可调整根组织");
+        }
+        validateHierarchy(parent, orgType);
+        if (!orgType.equals(org.getOrgType())) {
+            if (orgRepository.existsByParentId(id)) {
+                throw BizException.badRequest("存在下级组织时不可修改组织类型");
+            }
+            if (SystemConstants.ORG_TYPE_SITE.equals(org.getOrgType())
+                    && !SystemConstants.ORG_TYPE_SITE.equals(orgType)
+                    && userRepository.countBySiteId(id) > 0) {
+                throw BizException.badRequest("站点已被用户引用，不可修改组织类型");
+            }
         }
         if (!current.isAllScope() && (SystemConstants.ORG_TYPE_GROUP.equals(orgType)
                 || SystemConstants.ORG_TYPE_SITE.equals(orgType))) {
@@ -241,6 +255,31 @@ public class OrgService {
             cursor = parentMap.get(cursor);
         }
         return false;
+    }
+
+    /**
+     * 组织层级约束：集团为根，集团下只能建站点，站点/部门下只能建部门。
+     */
+    private void validateHierarchy(SysOrg parent, String childType) {
+        if (parent == null) {
+            if (!SystemConstants.ORG_TYPE_GROUP.equals(childType)) {
+                throw BizException.badRequest("根组织类型必须为集团");
+            }
+            return;
+        }
+        String parentType = parent.getOrgType();
+        boolean valid;
+        if (SystemConstants.ORG_TYPE_SITE.equals(childType)) {
+            valid = SystemConstants.ORG_TYPE_GROUP.equals(parentType);
+        } else if (SystemConstants.ORG_TYPE_DEPARTMENT.equals(childType)) {
+            valid = SystemConstants.ORG_TYPE_SITE.equals(parentType)
+                    || SystemConstants.ORG_TYPE_DEPARTMENT.equals(parentType);
+        } else {
+            valid = false;
+        }
+        if (!valid) {
+            throw BizException.badRequest("组织层级不合法：集团下只能建站点，站点或部门下只能建部门");
+        }
     }
 
     private String validateOrgType(String orgType) {

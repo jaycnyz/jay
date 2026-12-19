@@ -1,6 +1,7 @@
 package com.concrete.platform;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import jakarta.servlet.http.Cookie;
 import org.junit.jupiter.api.Test;
 import org.springframework.http.MediaType;
 import org.springframework.test.web.servlet.MvcResult;
@@ -80,6 +81,25 @@ class AuthAndAuditIntegrationTest extends AbstractIntegrationTest {
         mockMvc.perform(get("/api/health"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.status").value("UP"));
+    }
+
+    @Test
+    void loginSetsHttpOnlyCookieAndCookieCanAuthenticate() throws Exception {
+        MvcResult loginResult = mockMvc.perform(post("/api/auth/login")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json(Map.of("username", "admin", "password", "Admin@123456"))))
+                .andExpect(status().isOk())
+                .andReturn();
+        String setCookie = loginResult.getResponse().getHeader("Set-Cookie");
+        assertThat(setCookie).isNotNull();
+        assertThat(setCookie).contains("CP_ACCESS_TOKEN=");
+        assertThat(setCookie).contains("HttpOnly");
+        assertThat(setCookie).contains("SameSite=Strict");
+        String token = readBody(loginResult).path("data").path("token").asText();
+
+        mockMvc.perform(get("/api/auth/me").cookie(new Cookie("CP_ACCESS_TOKEN", token)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.username").value("admin"));
     }
 
     @Test

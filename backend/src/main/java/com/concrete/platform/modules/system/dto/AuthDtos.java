@@ -1,6 +1,7 @@
 package com.concrete.platform.modules.system.dto;
 
 import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.Size;
 
 import java.util.List;
 import java.util.Set;
@@ -22,7 +23,8 @@ public final class AuthDtos {
             long expiresIn,
             Long userId,
             String username,
-            String realName
+            String realName,
+            boolean mustChangePassword
     ) {
     }
 
@@ -36,7 +38,16 @@ public final class AuthDtos {
             String siteName,
             List<String> roles,
             Set<String> permissions,
-            List<PermissionDtos.MenuNode> menus
+            List<PermissionDtos.MenuNode> menus,
+            boolean mustChangePassword
+    ) {
+    }
+
+    public record ChangePasswordRequest(
+            @NotBlank(message = "原密码不能为空") String oldPassword,
+            @NotBlank(message = "新密码不能为空")
+            @Size(min = 8, max = 64, message = "新密码长度需为 8-64 位")
+            String newPassword
     ) {
     }
 }

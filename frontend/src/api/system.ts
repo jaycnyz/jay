@@ -70,7 +70,7 @@ export interface RoleSavePayload {
   description?: string
   dataScope: string
   status: string
-  permissionIds: number[]
+  permissionIds?: number[]
 }
 
 export interface PermissionNode {
@@ -155,6 +155,7 @@ export interface AuditLogItem {
   id: number
   userId?: number
   username?: string
+  siteId?: number
   module: string
   action: string
   description?: string

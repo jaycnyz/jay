@@ -26,6 +26,9 @@ public class SysAuditLog {
 
     private String username;
 
+    @Column(name = "site_id")
+    private Long siteId;
+
     @Column(nullable = false)
     private String module;
 
@@ -88,6 +91,14 @@ public class SysAuditLog {
 
     public void setUsername(String username) {
         this.username = username;
+    }
+
+    public Long getSiteId() {
+        return siteId;
+    }
+
+    public void setSiteId(Long siteId) {
+        this.siteId = siteId;
     }
 
     public String getModule() {

@@ -89,7 +89,8 @@ public class AuditAspect {
                 success ? SystemConstants.RESULT_SUCCESS : SystemConstants.RESULT_FAIL,
                 errorMessage,
                 request == null ? null : clientIp(request),
-                durationMs
+                durationMs,
+                current == null ? null : current.getSiteId()
         ));
     }
 

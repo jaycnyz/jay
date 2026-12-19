@@ -1,6 +1,5 @@
 import axios, { type AxiosRequestConfig } from 'axios'
 import { ElMessage } from 'element-plus'
-import { clearToken, getToken } from '@/utils/auth'
 
 export interface ApiResponse<T> {
   code: number
@@ -17,16 +16,9 @@ export interface PageResult<T> {
 
 const instance = axios.create({
   baseURL: '/api',
-  timeout: 15000
-})
-
-instance.interceptors.request.use((config) => {
-  const token = getToken()
-  if (token) {
-    config.headers = config.headers || {}
-    config.headers.Authorization = `Bearer ${token}`
-  }
-  return config
+  timeout: 15000,
+  // 会话令牌通过 HttpOnly Cookie 传递，前端脚本不接触令牌
+  withCredentials: true
 })
 
 instance.interceptors.response.use(
@@ -45,10 +37,18 @@ instance.interceptors.response.use(
     const status = error.response?.status
     const message = error.response?.data?.message || error.message || '网络异常，请稍后重试'
     const currentPath = window.location.pathname
-    if (status === 401 && !currentPath.startsWith('/login')) {
-      clearToken()
-      ElMessage.error('登录已过期，请重新登录')
-      window.location.href = '/login'
+    const requestUrl: string = error.config?.url || ''
+    if (status === 401) {
+      if (requestUrl.includes('/auth/me')) {
+        // 未登录时的会话探测失败静默处理，由路由守卫跳转登录页
+        return Promise.reject(error)
+      }
+      if (!currentPath.startsWith('/login')) {
+        ElMessage.error('登录已过期，请重新登录')
+        window.location.href = '/login'
+      } else {
+        ElMessage.error(message)
+      }
     } else {
       ElMessage.error(message)
     }

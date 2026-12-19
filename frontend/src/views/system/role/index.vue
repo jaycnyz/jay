@@ -101,6 +101,7 @@
             default-expand-all
             :props="{ label: 'name', children: 'children' }"
             class="permission-tree"
+            @check="onTreeCheck"
           >
             <template #default="{ data }">
               <span>
@@ -142,6 +143,10 @@ const auth = useAuthStore()
 interface TreeExpose {
   setCheckedKeys: (keys: number[]) => void
   getCheckedKeys: () => number[]
+}
+
+interface CheckInfo {
+  checkedKeys: Array<string | number>
 }
 
 const loading = ref(false)
@@ -192,6 +197,45 @@ function resetQuery() {
   loadData()
 }
 
+function flattenPermissions(nodes: PermissionNode[], parentId: number | undefined, map: Map<number, number | undefined>) {
+  for (const node of nodes) {
+    map.set(node.id, parentId)
+    if (node.children && node.children.length) {
+      flattenPermissions(node.children, node.id, map)
+    }
+  }
+}
+
+function collectDescendantIds(node: PermissionNode): number[] {
+  const ids: number[] = []
+  for (const child of node.children || []) {
+    ids.push(child.id)
+    ids.push(...collectDescendantIds(child))
+  }
+  return ids
+}
+
+// 勾选子权限时自动勾选父级；取消父级时同步取消其下级，避免产生无法访问的孤立权限
+function onTreeCheck(data: PermissionNode, info: CheckInfo) {
+  if (!treeRef.value) {
+    return
+  }
+  const checked = info.checkedKeys.map(Number).includes(data.id)
+  const keys = new Set<number>(info.checkedKeys.map(Number))
+  const parentMap = new Map<number, number | undefined>()
+  flattenPermissions(permissionTree.value, undefined, parentMap)
+  if (checked) {
+    let parent = parentMap.get(data.id)
+    while (parent !== undefined) {
+      keys.add(parent)
+      parent = parentMap.get(parent)
+    }
+  } else {
+    collectDescendantIds(data).forEach((id) => keys.delete(id))
+  }
+  treeRef.value.setCheckedKeys([...keys])
+}
+
 async function ensurePermissionTree() {
   if (permissionTree.value.length === 0) {
     permissionTree.value = await fetchPermissionTree()
@@ -236,7 +280,7 @@ async function onSubmit() {
   }
   submitting.value = true
   try {
-    const permissionIds = builtIn.value ? [] : treeRef.value?.getCheckedKeys() || []
+    const permissionIds = builtIn.value ? undefined : treeRef.value?.getCheckedKeys() || []
     const payload = {
       code: form.code.trim(),
       name: form.name.trim(),

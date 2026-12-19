@@ -21,7 +21,13 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 /**
  * 集成测试基类：使用内嵌 PostgreSQL 启动完整 Spring 上下文（含 Flyway 迁移），不依赖外部数据库。
  */
-@SpringBootTest
+@SpringBootTest(properties = {
+        "app.jwt.secret=unit-test-jwt-secret-for-integration-tests-0123456789",
+        "app.admin.initial-password=Admin@123456",
+        "app.admin.force-password-change=false",
+        "app.security.max-login-failures=5",
+        "app.security.lock-minutes=15"
+})
 @AutoConfigureMockMvc
 public abstract class AbstractIntegrationTest {
 

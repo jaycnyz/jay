@@ -7,6 +7,7 @@ import com.concrete.platform.framework.security.LoginUser;
 import com.concrete.platform.framework.security.SecurityUtils;
 import com.concrete.platform.framework.security.TokenBlacklist;
 import com.concrete.platform.modules.system.SystemConstants;
+import com.concrete.platform.modules.system.dto.AuthDtos.ChangePasswordRequest;
 import com.concrete.platform.modules.system.dto.AuthDtos.LoginRequest;
 import com.concrete.platform.modules.system.dto.AuthDtos.LoginResponse;
 import com.concrete.platform.modules.system.dto.AuthDtos.MeResponse;
@@ -21,8 +22,10 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
 
+import java.time.Instant;
+
 /**
- * 登录、登出与当前用户信息。
+ * 登录、登出、当前用户信息与修改密码。
  */
 @Service
 public class AuthService {
@@ -35,6 +38,7 @@ public class AuthService {
     private final JwtService jwtService;
     private final TokenBlacklist tokenBlacklist;
     private final AuditLogService auditLogService;
+    private final LoginAttemptService loginAttemptService;
     private final AppProperties appProperties;
 
     public AuthService(SysUserRepository userRepository,
@@ -45,6 +49,7 @@ public class AuthService {
                        JwtService jwtService,
                        TokenBlacklist tokenBlacklist,
                        AuditLogService auditLogService,
+                       LoginAttemptService loginAttemptService,
                        AppProperties appProperties) {
         this.userRepository = userRepository;
         this.orgRepository = orgRepository;
@@ -54,6 +59,7 @@ public class AuthService {
         this.jwtService = jwtService;
         this.tokenBlacklist = tokenBlacklist;
         this.auditLogService = auditLogService;
+        this.loginAttemptService = loginAttemptService;
         this.appProperties = appProperties;
     }
 
@@ -63,37 +69,56 @@ public class AuthService {
         String username = request.username().trim();
         SysUser user = userRepository.findByTenantIdAndUsername(tenantId, username).orElse(null);
         String ip = clientIp(httpRequest);
+        Long siteId = user == null ? null : user.getSiteId();
+
+        if (user != null && user.getLockedUntil() != null && user.getLockedUntil().isAfter(Instant.now())) {
+            auditLogService.record(new AuditLogService.AuditEntry(
+                    tenantId, user.getId(), username, "认证", "登录",
+                    "账号已锁定", "/api/auth/login", "POST", null,
+                    SystemConstants.RESULT_FAIL, "账号已锁定", ip, null, siteId));
+            throw BizException.tooManyRequests("登录失败次数过多，请稍后再试");
+        }
         if (user == null || !passwordEncoder.matches(request.password(), user.getPasswordHash())) {
+            boolean lockedNow = false;
+            if (user != null) {
+                lockedNow = loginAttemptService.registerFailure(user.getId(),
+                        appProperties.getSecurity().getMaxLoginFailures(),
+                        appProperties.getSecurity().getLockMinutes());
+            }
+            String description = lockedNow ? "连续登录失败，账号已锁定" : "用户名或密码错误";
             auditLogService.record(new AuditLogService.AuditEntry(
                     tenantId, user == null ? null : user.getId(), username, "认证", "登录",
-                    "用户名或密码错误", "/api/auth/login", "POST", null,
-                    SystemConstants.RESULT_FAIL, "用户名或密码错误", ip, null));
+                    description, "/api/auth/login", "POST", null,
+                    SystemConstants.RESULT_FAIL, description, ip, null, siteId));
             throw BizException.unauthorized("用户名或密码错误");
         }
         if (!SystemConstants.STATUS_ENABLED.equals(user.getStatus())) {
             auditLogService.record(new AuditLogService.AuditEntry(
                     tenantId, user.getId(), username, "认证", "登录",
                     "账号已停用", "/api/auth/login", "POST", null,
-                    SystemConstants.RESULT_FAIL, "账号已停用", ip, null));
+                    SystemConstants.RESULT_FAIL, "账号已停用", ip, null, siteId));
             throw BizException.forbidden("账号已停用");
         }
+        user.setLastLoginAt(Instant.now());
+        user.setFailedLoginCount(0);
+        user.setLockedUntil(null);
+        userRepository.save(user);
+
         LoginUser loginUser = userAuthService.loadById(user.getId());
         JwtService.TokenInfo tokenInfo = jwtService.generate(loginUser);
-        user.setLastLoginAt(java.time.Instant.now());
-        userRepository.save(user);
         auditLogService.record(new AuditLogService.AuditEntry(
                 tenantId, user.getId(), username, "认证", "登录",
                 "登录成功", "/api/auth/login", "POST", null,
-                SystemConstants.RESULT_SUCCESS, null, ip, null));
+                SystemConstants.RESULT_SUCCESS, null, ip, null, loginUser.getSiteId()));
         return new LoginResponse(tokenInfo.value(), "Bearer", jwtService.getExpirationSeconds(),
-                user.getId(), user.getUsername(), user.getRealName());
+                user.getId(), user.getUsername(), user.getRealName(), loginUser.isMustChangePassword());
     }
 
-    public void logout(String authorizationHeader) {
-        var current = SecurityUtils.currentUserOptional().orElse(null);
-        if (StringUtils.hasText(authorizationHeader) && authorizationHeader.startsWith("Bearer ")) {
+    public void logout(String token) {
+        LoginUser current = SecurityUtils.currentUserOptional().orElse(null);
+        if (StringUtils.hasText(token)) {
             try {
-                Claims claims = jwtService.parse(authorizationHeader.substring(7));
+                Claims claims = jwtService.parse(token);
                 tokenBlacklist.revoke(claims.getId(), claims.getExpiration().toInstant());
             } catch (Exception ignored) {
                 // 令牌已失效时登出仍视为成功
@@ -103,7 +128,7 @@ public class AuthService {
             auditLogService.record(new AuditLogService.AuditEntry(
                     current.getTenantId(), current.getId(), current.getUsername(), "认证", "退出登录",
                     "退出登录", "/api/auth/logout", "POST", null,
-                    SystemConstants.RESULT_SUCCESS, null, null, null));
+                    SystemConstants.RESULT_SUCCESS, null, null, null, current.getSiteId()));
         }
     }
 
@@ -123,8 +148,33 @@ public class AuthService {
                 site == null ? null : site.getName(),
                 user.getRoles(),
                 user.getPermissions(),
-                permissionService.menusForUser(user)
+                permissionService.menusForUser(user),
+                user.isMustChangePassword()
         );
+    }
+
+    @Transactional
+    public LoginResponse changePassword(ChangePasswordRequest request) {
+        LoginUser current = SecurityUtils.currentUser();
+        long tenantId = appProperties.getTenant().getDefaultId();
+        SysUser user = userRepository.findByIdAndTenantId(current.getId(), tenantId)
+                .orElseThrow(() -> BizException.unauthorized("用户不存在或已失效"));
+        if (!passwordEncoder.matches(request.oldPassword(), user.getPasswordHash())) {
+            throw BizException.badRequest("原密码不正确");
+        }
+        if (request.oldPassword().equals(request.newPassword())) {
+            throw BizException.badRequest("新密码不能与原密码相同");
+        }
+        user.setPasswordHash(passwordEncoder.encode(request.newPassword()));
+        user.setMustChangePassword(false);
+        user.setTokenVersion((user.getTokenVersion() == null ? 0L : user.getTokenVersion()) + 1);
+        user.setUpdatedBy(user.getId());
+        userRepository.save(user);
+
+        LoginUser updated = userAuthService.loadById(user.getId());
+        JwtService.TokenInfo tokenInfo = jwtService.generate(updated);
+        return new LoginResponse(tokenInfo.value(), "Bearer", jwtService.getExpirationSeconds(),
+                user.getId(), user.getUsername(), user.getRealName(), false);
     }
 
     private String clientIp(HttpServletRequest request) {

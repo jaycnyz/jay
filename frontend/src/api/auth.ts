@@ -1,4 +1,4 @@
-import { get, post } from './request'
+import { get, post, put } from './request'
 
 export interface LoginRequest {
   username: string
@@ -12,6 +12,7 @@ export interface LoginResponse {
   userId: number
   username: string
   realName: string
+  mustChangePassword: boolean
 }
 
 export interface MenuNode {
@@ -38,6 +39,12 @@ export interface MeResponse {
   roles: string[]
   permissions: string[]
   menus: MenuNode[]
+  mustChangePassword: boolean
+}
+
+export interface ChangePasswordRequest {
+  oldPassword: string
+  newPassword: string
 }
 
 export function loginApi(data: LoginRequest): Promise<LoginResponse> {
@@ -50,4 +57,8 @@ export function logoutApi(): Promise<void> {
 
 export function meApi(): Promise<MeResponse> {
   return get<MeResponse>('/auth/me')
+}
+
+export function changePasswordApi(data: ChangePasswordRequest): Promise<LoginResponse> {
+  return put<LoginResponse>('/auth/password', data)
 }

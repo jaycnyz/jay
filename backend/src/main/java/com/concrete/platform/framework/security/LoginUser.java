@@ -29,10 +29,12 @@ public class LoginUser implements UserDetails {
     private final List<String> roles;
     private final Set<String> permissions;
     private final String dataScope;
+    private final long tokenVersion;
+    private final boolean mustChangePassword;
 
     public LoginUser(Long id, String username, String passwordHash, String realName, Long tenantId,
                      Long orgId, Long siteId, boolean enabled, List<String> roles,
-                     Set<String> permissions, String dataScope) {
+                     Set<String> permissions, String dataScope, long tokenVersion, boolean mustChangePassword) {
         this.id = id;
         this.username = username;
         this.passwordHash = passwordHash;
@@ -44,6 +46,8 @@ public class LoginUser implements UserDetails {
         this.roles = roles == null ? List.of() : List.copyOf(roles);
         this.permissions = permissions == null ? Set.of() : Set.copyOf(permissions);
         this.dataScope = dataScope == null ? SCOPE_SELF : dataScope;
+        this.tokenVersion = tokenVersion;
+        this.mustChangePassword = mustChangePassword;
     }
 
     public Long getId() {
@@ -86,6 +90,14 @@ public class LoginUser implements UserDetails {
 
     public String getDataScope() {
         return dataScope;
+    }
+
+    public long getTokenVersion() {
+        return tokenVersion;
+    }
+
+    public boolean isMustChangePassword() {
+        return mustChangePassword;
     }
 
     public boolean isAdmin() {

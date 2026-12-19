@@ -31,9 +31,11 @@ import org.springframework.util.StringUtils;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 
@@ -123,7 +125,7 @@ public class UserService {
         }
         OrgRef org = resolveOrgAndSite(request.orgId(), request.siteId());
         assertSiteScope(current, org.siteId());
-        List<Long> roleIds = validateRoleIds(request.roleIds());
+        List<Long> roleIds = validateRoleIds(current, request.roleIds());
 
         SysUser user = new SysUser();
         user.setTenantId(tenantId);
@@ -149,7 +151,7 @@ public class UserService {
         assertCanAccess(current, user);
         OrgRef org = resolveOrgAndSite(request.orgId(), request.siteId());
         assertSiteScope(current, org.siteId());
-        List<Long> roleIds = request.roleIds() == null ? null : validateRoleIds(request.roleIds());
+        List<Long> roleIds = request.roleIds() == null ? null : validateRoleIds(current, request.roleIds());
         if (BUILT_IN_ADMIN_USERNAME.equals(user.getUsername()) && roleIds != null) {
             Long adminRoleId = roleRepository
                     .findByTenantIdAndCode(user.getTenantId(), LoginUser.ROLE_ADMIN)
@@ -188,6 +190,10 @@ public class UserService {
             throw BizException.badRequest("不能停用内置管理员");
         }
         user.setStatus(status);
+        if (SystemConstants.STATUS_DISABLED.equals(status)) {
+            // 停用账号时递增令牌版本，防止重新启用后旧令牌恢复可用
+            user.setTokenVersion((user.getTokenVersion() == null ? 0L : user.getTokenVersion()) + 1);
+        }
         user.setUpdatedBy(current.getId());
         userRepository.save(user);
     }
@@ -198,6 +204,10 @@ public class UserService {
         SysUser user = findUser(id);
         assertCanAccess(current, user);
         user.setPasswordHash(passwordEncoder.encode(newPassword));
+        user.setMustChangePassword(true);
+        user.setTokenVersion((user.getTokenVersion() == null ? 0L : user.getTokenVersion()) + 1);
+        user.setFailedLoginCount(0);
+        user.setLockedUntil(null);
         user.setUpdatedBy(current.getId());
         userRepository.save(user);
     }
@@ -228,25 +238,43 @@ public class UserService {
         long tenantId = appProperties.getTenant().getDefaultId();
         SysOrg org = orgRepository.findByIdAndTenantId(orgId, tenantId)
                 .orElseThrow(() -> BizException.badRequest("所属组织不存在"));
-        Long resolvedSiteId = siteId;
-        if (resolvedSiteId != null) {
-            SysOrg site = orgRepository.findByIdAndTenantId(resolvedSiteId, tenantId)
+        Long orgSiteId = findSiteId(org, tenantId);
+        Long resolvedSiteId;
+        if (siteId != null) {
+            SysOrg site = orgRepository.findByIdAndTenantId(siteId, tenantId)
                     .orElseThrow(() -> BizException.badRequest("所属站点不存在"));
             if (!SystemConstants.ORG_TYPE_SITE.equals(site.getOrgType())) {
                 throw BizException.badRequest("所属站点必须是站点类型组织");
             }
-        } else if (SystemConstants.ORG_TYPE_SITE.equals(org.getOrgType())) {
-            resolvedSiteId = org.getId();
-        } else if (org.getParentId() != null) {
-            SysOrg parent = orgRepository.findByIdAndTenantId(org.getParentId(), tenantId).orElse(null);
-            if (parent != null && SystemConstants.ORG_TYPE_SITE.equals(parent.getOrgType())) {
-                resolvedSiteId = parent.getId();
+            if (orgSiteId == null || !orgSiteId.equals(siteId)) {
+                throw BizException.badRequest("所属组织不属于所选站点");
             }
+            resolvedSiteId = siteId;
+        } else {
+            resolvedSiteId = orgSiteId;
         }
         return new OrgRef(org.getId(), resolvedSiteId);
     }
 
-    private List<Long> validateRoleIds(List<Long> roleIds) {
+    /**
+     * 沿组织父链向上查找最近的站点组织，保证嵌套部门也能正确归属站点。
+     */
+    private Long findSiteId(SysOrg org, long tenantId) {
+        SysOrg cursor = org;
+        Set<Long> visited = new HashSet<>();
+        while (cursor != null && visited.add(cursor.getId())) {
+            if (SystemConstants.ORG_TYPE_SITE.equals(cursor.getOrgType())) {
+                return cursor.getId();
+            }
+            if (cursor.getParentId() == null) {
+                break;
+            }
+            cursor = orgRepository.findByIdAndTenantId(cursor.getParentId(), tenantId).orElse(null);
+        }
+        return null;
+    }
+
+    private List<Long> validateRoleIds(LoginUser current, List<Long> roleIds) {
         if (roleIds == null || roleIds.isEmpty()) {
             return List.of();
         }
@@ -257,6 +285,24 @@ public class UserService {
                 .toList();
         if (found.size() != distinct.size()) {
             throw BizException.badRequest("存在无效的角色");
+        }
+        if (current.isAdmin()) {
+            return distinct;
+        }
+        // 权限边界：非管理员只能分配权限与数据范围均不超过自身的非内置角色
+        Map<Long, Set<String>> rolePermissions = rbacRepository
+                .findPermissionCodesByRoleIds(found.stream().map(SysRole::getId).toList());
+        for (SysRole role : found) {
+            if (Boolean.TRUE.equals(role.getBuiltIn()) || LoginUser.ROLE_ADMIN.equals(role.getCode())) {
+                throw BizException.forbidden("无权分配管理员角色");
+            }
+            if (SystemConstants.scopeRank(role.getDataScope()) > SystemConstants.scopeRank(current.getDataScope())) {
+                throw BizException.forbidden("无权分配超出自身数据范围的角色");
+            }
+            Set<String> permissions = rolePermissions.getOrDefault(role.getId(), Set.of());
+            if (!current.getPermissions().containsAll(permissions)) {
+                throw BizException.forbidden("无权分配包含超出自身权限的角色");
+            }
         }
         return distinct;
     }

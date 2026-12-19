@@ -1,16 +1,15 @@
 import { defineStore } from 'pinia'
 import { computed, ref } from 'vue'
-import { loginApi, logoutApi, meApi, type MeResponse } from '@/api/auth'
-import { clearToken, getToken, setToken } from '@/utils/auth'
+import { changePasswordApi, loginApi, logoutApi, meApi, type MeResponse } from '@/api/auth'
 
 export const useAuthStore = defineStore('auth', () => {
-  const token = ref<string>(getToken())
   const me = ref<MeResponse | null>(null)
   const loaded = ref(false)
 
   const roles = computed(() => me.value?.roles || [])
   const permissions = computed(() => me.value?.permissions || [])
   const menus = computed(() => me.value?.menus || [])
+  const mustChangePassword = computed(() => me.value?.mustChangePassword === true)
 
   function hasPerm(code?: string): boolean {
     if (!code) {
@@ -23,15 +22,18 @@ export const useAuthStore = defineStore('auth', () => {
   }
 
   async function login(username: string, password: string): Promise<void> {
-    const result = await loginApi({ username, password })
-    token.value = result.token
-    setToken(result.token)
+    await loginApi({ username, password })
     await fetchMe()
   }
 
   async function fetchMe(): Promise<void> {
     me.value = await meApi()
     loaded.value = true
+  }
+
+  async function changePassword(oldPassword: string, newPassword: string): Promise<void> {
+    await changePasswordApi({ oldPassword, newPassword })
+    await fetchMe()
   }
 
   async function logout(): Promise<void> {
@@ -44,22 +46,21 @@ export const useAuthStore = defineStore('auth', () => {
   }
 
   function clearLocal(): void {
-    token.value = ''
     me.value = null
     loaded.value = false
-    clearToken()
   }
 
   return {
-    token,
     me,
     loaded,
     roles,
     permissions,
     menus,
+    mustChangePassword,
     hasPerm,
     login,
     fetchMe,
+    changePassword,
     logout,
     clearLocal
   }

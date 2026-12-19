@@ -9,11 +9,26 @@ import java.util.List;
 public class AppProperties {
 
     private final Jwt jwt = new Jwt();
+    private final Admin admin = new Admin();
+    private final Security security = new Security();
+    private final Cookie cookie = new Cookie();
     private final Cors cors = new Cors();
     private final Tenant tenant = new Tenant();
 
     public Jwt getJwt() {
         return jwt;
+    }
+
+    public Admin getAdmin() {
+        return admin;
+    }
+
+    public Security getSecurity() {
+        return security;
+    }
+
+    public Cookie getCookie() {
+        return cookie;
     }
 
     public Cors getCors() {
@@ -26,7 +41,7 @@ public class AppProperties {
 
     public static class Jwt {
         private String secret;
-        private long expirationMinutes = 480;
+        private long expirationMinutes = 120;
         private String issuer = "concrete-platform";
 
         public String getSecret() {
@@ -51,6 +66,60 @@ public class AppProperties {
 
         public void setIssuer(String issuer) {
             this.issuer = issuer;
+        }
+    }
+
+    public static class Admin {
+        private String initialPassword = "";
+        private boolean forcePasswordChange = true;
+
+        public String getInitialPassword() {
+            return initialPassword;
+        }
+
+        public void setInitialPassword(String initialPassword) {
+            this.initialPassword = initialPassword;
+        }
+
+        public boolean isForcePasswordChange() {
+            return forcePasswordChange;
+        }
+
+        public void setForcePasswordChange(boolean forcePasswordChange) {
+            this.forcePasswordChange = forcePasswordChange;
+        }
+    }
+
+    public static class Security {
+        private int maxLoginFailures = 5;
+        private int lockMinutes = 15;
+
+        public int getMaxLoginFailures() {
+            return maxLoginFailures;
+        }
+
+        public void setMaxLoginFailures(int maxLoginFailures) {
+            this.maxLoginFailures = maxLoginFailures;
+        }
+
+        public int getLockMinutes() {
+            return lockMinutes;
+        }
+
+        public void setLockMinutes(int lockMinutes) {
+            this.lockMinutes = lockMinutes;
+        }
+    }
+
+    public static class Cookie {
+        private boolean secure = false;
+
+        public boolean isSecure() {
+            return secure;
+        }
+
+        public void setSecure(boolean secure) {
+            this.secure = secure;
         }
     }
 

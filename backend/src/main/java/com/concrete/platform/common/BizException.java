@@ -40,6 +40,10 @@ public class BizException extends RuntimeException {
         return new BizException(40900, message, HttpStatus.CONFLICT);
     }
 
+    public static BizException tooManyRequests(String message) {
+        return new BizException(42900, message, HttpStatus.TOO_MANY_REQUESTS);
+    }
+
     public int getCode() {
         return code;
     }

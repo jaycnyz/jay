@@ -76,7 +76,9 @@ public class UserAuthService {
                 enabled,
                 roleCodes,
                 permissions,
-                dataScope
+                dataScope,
+                user.getTokenVersion() == null ? 0L : user.getTokenVersion(),
+                Boolean.TRUE.equals(user.getMustChangePassword())
         );
     }
 

@@ -1,44 +1,41 @@
 package com.concrete.platform.framework.security;
 
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Component;
 
+import java.sql.Timestamp;
 import java.time.Instant;
-import java.util.Map;
-import java.util.concurrent.ConcurrentHashMap;
 
 /**
- * 登出令牌黑名单（单实例内存实现，MVP 阶段使用；多实例部署时替换为 Redis 等共享存储）。
+ * 登出令牌黑名单（数据库持久化，支持重启与多实例共享）。
  */
 @Component
 public class TokenBlacklist {
 
-    private final Map<String, Instant> revoked = new ConcurrentHashMap<>();
+    private final JdbcTemplate jdbcTemplate;
+
+    public TokenBlacklist(JdbcTemplate jdbcTemplate) {
+        this.jdbcTemplate = jdbcTemplate;
+    }
 
     public void revoke(String jti, Instant expiresAt) {
         if (jti == null || expiresAt == null) {
             return;
         }
-        purgeExpired();
-        revoked.put(jti, expiresAt);
+        // 顺带清理已过期记录，避免表无限增长
+        jdbcTemplate.update("DELETE FROM sys_revoked_token WHERE expires_at < now()");
+        jdbcTemplate.update(
+                "INSERT INTO sys_revoked_token (jti, expires_at) VALUES (?, ?) ON CONFLICT (jti) DO NOTHING",
+                jti, Timestamp.from(expiresAt));
     }
 
     public boolean isRevoked(String jti) {
         if (jti == null) {
             return false;
         }
-        Instant expiresAt = revoked.get(jti);
-        if (expiresAt == null) {
-            return false;
-        }
-        if (expiresAt.isBefore(Instant.now())) {
-            revoked.remove(jti);
-            return false;
-        }
-        return true;
-    }
-
-    private void purgeExpired() {
-        Instant now = Instant.now();
-        revoked.entrySet().removeIf(entry -> entry.getValue().isBefore(now));
+        Boolean exists = jdbcTemplate.queryForObject(
+                "SELECT EXISTS (SELECT 1 FROM sys_revoked_token WHERE jti = ? AND expires_at > now())",
+                Boolean.class, jti);
+        return Boolean.TRUE.equals(exists);
     }
 }

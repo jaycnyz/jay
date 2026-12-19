@@ -29,4 +29,22 @@ public final class SystemConstants {
 
     public static final String RESULT_SUCCESS = "SUCCESS";
     public static final String RESULT_FAIL = "FAIL";
+
+    public static final String PASSWORD_PLACEHOLDER = "!";
+
+    /**
+     * 数据范围优先级：ALL(3) > SITE(2) > SELF(1)。
+     */
+    public static int scopeRank(String scope) {
+        if (SCOPE_ALL.equals(scope)) {
+            return 3;
+        }
+        if (SCOPE_SITE.equals(scope)) {
+            return 2;
+        }
+        if (SCOPE_SELF.equals(scope)) {
+            return 1;
+        }
+        return 0;
+    }
 }

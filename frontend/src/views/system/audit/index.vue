@@ -46,6 +46,9 @@
         <el-table-column prop="username" label="操作人" min-width="110">
           <template #default="{ row }">{{ row.username || '-' }}</template>
         </el-table-column>
+        <el-table-column prop="siteId" label="站点ID" width="90">
+          <template #default="{ row }">{{ row.siteId ?? '-' }}</template>
+        </el-table-column>
         <el-table-column prop="module" label="模块" min-width="110" />
         <el-table-column prop="action" label="动作" min-width="130" />
         <el-table-column prop="description" label="描述" min-width="150">

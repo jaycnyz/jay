@@ -11,6 +11,7 @@ public final class AuditDtos {
             Long id,
             Long userId,
             String username,
+            Long siteId,
             String module,
             String action,
             String description,

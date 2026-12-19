@@ -6,8 +6,10 @@ import org.springframework.stereotype.Repository;
 
 import java.util.Collection;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * 用户-角色-权限关联表的读写（使用 JdbcTemplate 保持关联操作直观可控）。
@@ -122,6 +124,28 @@ public class RbacRepository {
                 ORDER BY p.code
                 """;
         return jdbc.queryForList(sql, Map.of("userId", userId), String.class);
+    }
+
+    /**
+     * 查询角色关联的权限编码（用于角色授予/编辑时的权限边界校验）。
+     */
+    public Map<Long, Set<String>> findPermissionCodesByRoleIds(Collection<Long> roleIds) {
+        if (roleIds == null || roleIds.isEmpty()) {
+            return Map.of();
+        }
+        String sql = """
+                SELECT rp.role_id, p.code
+                FROM sys_role_permission rp
+                JOIN sys_permission p ON p.id = rp.permission_id
+                WHERE rp.role_id IN (:roleIds)
+                ORDER BY p.code
+                """;
+        Map<Long, Set<String>> result = new HashMap<>();
+        jdbc.query(sql, new MapSqlParameterSource("roleIds", roleIds), rs -> {
+            result.computeIfAbsent(rs.getLong("role_id"), k -> new HashSet<>())
+                    .add(rs.getString("code"));
+        });
+        return result;
     }
 
     public long countUsersByRoleId(Long roleId) {

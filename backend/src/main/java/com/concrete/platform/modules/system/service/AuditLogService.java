@@ -1,6 +1,9 @@
 package com.concrete.platform.modules.system.service;
 
 import com.concrete.platform.common.PageResult;
+import com.concrete.platform.framework.config.AppProperties;
+import com.concrete.platform.framework.security.LoginUser;
+import com.concrete.platform.framework.security.SecurityUtils;
 import com.concrete.platform.modules.system.dto.AuditDtos.AuditLogVo;
 import com.concrete.platform.modules.system.entity.SysAuditLog;
 import com.concrete.platform.modules.system.repository.SysAuditLogRepository;
@@ -22,9 +25,11 @@ import java.util.List;
 public class AuditLogService {
 
     private final SysAuditLogRepository auditLogRepository;
+    private final AppProperties appProperties;
 
-    public AuditLogService(SysAuditLogRepository auditLogRepository) {
+    public AuditLogService(SysAuditLogRepository auditLogRepository, AppProperties appProperties) {
         this.auditLogRepository = auditLogRepository;
+        this.appProperties = appProperties;
     }
 
     public record AuditEntry(
@@ -40,7 +45,8 @@ public class AuditLogService {
             String result,
             String errorMessage,
             String ip,
-            Long durationMs
+            Long durationMs,
+            Long siteId
     ) {
     }
 
@@ -53,6 +59,7 @@ public class AuditLogService {
         log.setTenantId(entry.tenantId() == null ? 1L : entry.tenantId());
         log.setUserId(entry.userId());
         log.setUsername(truncate(entry.username(), 64));
+        log.setSiteId(entry.siteId());
         log.setModule(truncate(entry.module(), 64));
         log.setAction(truncate(entry.action(), 64));
         log.setDescription(truncate(entry.description(), 255));
@@ -70,8 +77,22 @@ public class AuditLogService {
                                        Instant startTime, Instant endTime) {
         int normalizedPage = Math.max(page, 1);
         int normalizedSize = Math.min(Math.max(size, 1), 100);
+        LoginUser current = SecurityUtils.currentUser();
+        long tenantId = current.getTenantId() == null
+                ? appProperties.getTenant().getDefaultId() : current.getTenantId();
         Specification<SysAuditLog> spec = (root, query, cb) -> {
             List<Predicate> predicates = new ArrayList<>();
+            // 多租户与多站数据隔离：始终按租户过滤，并按当前用户数据范围过滤
+            predicates.add(cb.equal(root.get("tenantId"), tenantId));
+            if (!current.isAllScope()) {
+                if (LoginUser.SCOPE_SITE.equals(current.getDataScope()) && current.getSiteId() != null) {
+                    predicates.add(cb.equal(root.get("siteId"), current.getSiteId()));
+                } else if (LoginUser.SCOPE_SITE.equals(current.getDataScope())) {
+                    predicates.add(cb.disjunction());
+                } else {
+                    predicates.add(cb.equal(root.get("userId"), current.getId()));
+                }
+            }
             if (StringUtils.hasText(keyword)) {
                 String pattern = "%" + keyword.trim().toLowerCase() + "%";
                 predicates.add(cb.or(
@@ -104,9 +125,10 @@ public class AuditLogService {
     }
 
     private AuditLogVo toVo(SysAuditLog log) {
-        return new AuditLogVo(log.getId(), log.getUserId(), log.getUsername(), log.getModule(), log.getAction(),
-                log.getDescription(), log.getRequestUri(), log.getHttpMethod(), log.getRequestParams(),
-                log.getResult(), log.getErrorMessage(), log.getIp(), log.getDurationMs(), log.getCreatedAt());
+        return new AuditLogVo(log.getId(), log.getUserId(), log.getUsername(), log.getSiteId(), log.getModule(),
+                log.getAction(), log.getDescription(), log.getRequestUri(), log.getHttpMethod(),
+                log.getRequestParams(), log.getResult(), log.getErrorMessage(), log.getIp(),
+                log.getDurationMs(), log.getCreatedAt());
     }
 
     private String truncate(String value, int maxLength) {

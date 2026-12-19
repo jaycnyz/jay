@@ -21,6 +21,12 @@ const routes: RouteRecordRaw[] = [
         meta: { title: '首页' }
       },
       {
+        path: 'change-password',
+        name: 'ChangePassword',
+        component: () => import('@/views/password/index.vue'),
+        meta: { title: '修改密码' }
+      },
+      {
         path: 'system/users',
         name: 'SystemUsers',
         component: () => import('@/views/system/user/index.vue'),
@@ -66,22 +72,24 @@ const router = createRouter({
 router.beforeEach(async (to) => {
   document.title = to.meta.title ? `${to.meta.title} - 混凝土智力工厂平台` : '混凝土智力工厂平台'
   const auth = useAuthStore()
-  if (to.meta.public) {
-    if (to.path === '/login' && auth.token) {
-      return '/'
-    }
-    return true
-  }
-  if (!auth.token) {
-    return { path: '/login', query: { redirect: to.fullPath } }
-  }
   if (!auth.loaded) {
     try {
       await auth.fetchMe()
     } catch {
       auth.clearLocal()
-      return { path: '/login', query: { redirect: to.fullPath } }
     }
+  }
+  if (to.meta.public) {
+    if (to.path === '/login' && auth.me) {
+      return auth.mustChangePassword ? '/change-password' : '/'
+    }
+    return true
+  }
+  if (!auth.me) {
+    return { path: '/login', query: { redirect: to.fullPath } }
+  }
+  if (auth.mustChangePassword && to.path !== '/change-password') {
+    return '/change-password'
   }
   const permission = to.meta.permission as string | undefined
   if (permission && !auth.hasPerm(permission)) {

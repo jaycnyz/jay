@@ -1,5 +1,6 @@
 -- M0 初始化数据
--- 默认管理员账号：admin / Admin@123456（首次登录后请立即修改；可在环境变量/部署文档中替换初始密码方案）
+-- 管理员初始密码不在迁移脚本中硬编码：password_hash 使用占位符 '!'，
+-- 由后端启动初始化器按 APP_ADMIN_INITIAL_PASSWORD 设置，未配置时自动生成随机口令并输出到启动日志，首次登录强制改密。
 
 INSERT INTO sys_tenant (id, code, name, status) VALUES (1, 'default', '默认租户', 'ENABLED');
 
@@ -40,7 +41,7 @@ INSERT INTO sys_role_permission (role_id, permission_id)
 SELECT 1, id FROM sys_permission WHERE tenant_id = 1;
 
 INSERT INTO sys_user (id, tenant_id, org_id, site_id, username, password_hash, real_name, phone, email, status) VALUES
-    (1, 1, 1, NULL, 'admin', '$2a$10$SHv9D4P9JLpO7yJIeYw9fuOOzELjNLaKnqteApNXpE.1GRq0a569.', '平台管理员', '13800000000', 'admin@example.com', 'ENABLED');
+    (1, 1, 1, NULL, 'admin', '!', '平台管理员', '13800000000', 'admin@example.com', 'ENABLED');
 
 INSERT INTO sys_user_role (user_id, role_id) VALUES (1, 1);
 
