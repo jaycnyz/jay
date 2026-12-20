@@ -1,0 +1,196 @@
+混凝土智力工厂平台 · 定时代码审查报告
+审查日期：2026-12-20
+审查方式：只读审查（未修改任何业务代码）
+
+====================================================================
+一、Git 状态与审查范围
+====================================================================
+- 仓库：https://github.com/jaycnyz/jay.git
+- 远程默认分支 origin/master：e97070b init（2018-12-29），master 本身在 2be7c37 之后无新增提交。
+- 上次审查基线：2be7c37（2026-12-17 23:58，位于开发分支 trae/agent-5a39db1883342eb2）。
+- 当前最新分支/提交：origin/trae/agent-5a39db1883342eb2 的 HEAD 为 90c753a（2026-12-19 23:29，“feat: update workspace”）。
+- 基线 2be7c37 之后新增提交：
+  1) 5e5cd93：仅新增 docs/reviews/code-review-2026-12-19.txt（上次审查报告归档，无代码变更）；
+  2) 90c753a：安全加固提交，45 个文件变更（+1773 / -215），本次审查重点。
+- 工作区状态：干净（仅生成本审查报告文件，未修改业务代码）。
+- 审查范围：
+  1) 后端安全加固：JWT/令牌版本、HttpOnly Cookie 会话、登出黑名单、管理员初始密码初始化器、
+     登录失败锁定、强制改密与修改密码、角色/用户权限边界、组织层级、审计站点隔离；
+  2) 数据库迁移：V3__security_hardening.sql 与 V2__seed_data.sql 变更；
+  3) 前端：请求封装、登录态 store、路由守卫、修改密码页、角色权限树、审计页；
+  4) 部署与文档：nginx.conf、docker-compose.yml、.env.example、application.yml、README、技术方案；
+  5) 新增测试：SecurityHardeningIntegrationTest、JwtServiceTest、相关测试基类调整。
+- 重点覆盖：越权/垂直提权、认证与会话、密码与密钥、登录锁定、审计脱敏与隔离、组织站点一致性、
+  数据库升级兼容性、前端权限控制与部署配置。
+
+====================================================================
+二、构建与测试验证结果
+====================================================================
+- 前端：`npm ci` 后 `npm run build` 实测通过（vue-tsc --noEmit 无类型错误，Vite 构建成功，仅 Element Plus 主包体积提示）。
+- 后端：当前审查环境未安装 JDK/Maven，未复现 `mvn test`；README/技术方案声称 25 个用例通过，本环境无法验证，以下后端结论基于静态代码审查。
+- SQL 注入：新增 SQL（RbacRepository、TokenBlacklist、LoginAttemptService）均使用参数绑定，未发现拼接用户输入的 SQL。
+- Docker：当前环境无 Docker，未执行 `docker compose up --build` 实测（仅静态检查 compose、Dockerfile、nginx 配置）。
+
+====================================================================
+三、问题清单
+====================================================================
+
+【高-01】重置密码/账号管理缺少目标账号权限边界，可接管高权限账号及内置 admin（垂直越权）
+严重级别：高
+文件位置：
+  - backend/src/main/java/com/concrete/platform/modules/system/service/UserService.java:202-212（resetPassword）
+  - backend/src/main/java/com/concrete/platform/modules/system/service/UserService.java:178-199（updateStatus）、216-228（delete）
+  - backend/src/main/java/com/concrete/platform/modules/system/service/UserService.java:313-329（assertCanAccess）
+  - backend/src/main/java/com/concrete/platform/modules/system/controller/UserController.java:74-79
+问题描述：
+  90c753a 为角色分配/角色管理补充了权限边界，但用户管理的敏感操作仍只做 assertCanAccess 数据范围校验，未校验目标账号所持角色/权限是否超出操作人自身：
+  1) assertCanAccess 对 isAllScope() 直接放行。任何拥有 ALL 数据范围的自定义非管理员角色，只要包含
+     system:user:reset 权限，即可对内置管理员 admin（id=1）调用 PUT /api/system/users/1/password/reset
+     重置其密码；resetPassword 没有像 updateStatus/delete 那样对内置管理员做保护。
+  2) SITE 范围用户只要拥有 system:user:reset，即可重置同站点任意用户的密码，包括拥有角色管理等高权限
+     角色的同站用户，随后用新临时密码登录并调用 /api/auth/password（已知原临时密码）完成改密，取得目标账号权限。
+  复现条件（环境：标准后端 + 种子 admin + 构造对应角色）：
+    1) 管理员创建 dataScope=ALL、permissionIds 含 system:user:reset 的自定义角色并分配给用户 A；
+       或创建 SITE 范围、含 user:reset 的角色分配给站点用户 A，并在同站存在更高权限用户 B；
+    2) A 调用 PUT /api/system/users/{adminId 或 B}/password/reset 提交新密码；
+    3) A 使用新密码登录目标账号，再调用 PUT /api/auth/password 改为自己掌握的密码。
+  预期结果：非管理员不能重置权限/数据范围高于自身的账号密码，也不能重置内置管理员密码，应返回 403。
+  实际结果：上述请求被允许，形成与 2026-12-19 审查报告高-01/高-02 同类的垂直越权，可进一步接管管理员账号。
+建议：
+  1) 对 resetPassword/updateStatus/delete/update 统一增加目标账号权限边界校验：非管理员只能操作
+     “所持角色权限集合与数据范围均不超过操作人自身”的账号；至少禁止非管理员重置内置 admin 密码。
+  2) 将“重置高权限账号密码”收敛到独立权限或仅 ADMIN 可操作，并记录审计告警。
+  3) 增加“站点/ALL 范围非管理员重置 admin 或更高权限用户密码返回 403”的集成测试。
+
+【高-02】修改已应用的 V2 迁移且 V3 未轮换旧默认管理员哈希：现有数据库升级失败或保留已知默认口令
+严重级别：高
+文件位置：
+  - backend/src/main/resources/db/migration/V2__seed_data.sql:1-3,43-44
+  - backend/src/main/resources/db/migration/V3__security_hardening.sql:14
+  - backend/src/main/java/com/concrete/platform/framework/config/AdminPasswordInitializer.java:48-52
+  - README.md:61-63
+问题描述：
+  本次直接修改了已存在的 Flyway 迁移 V2__seed_data.sql（将 admin 的 BCrypt 哈希替换为 '!'）。对任何已执行
+  旧版 V2 的数据库（包括按上次 README 验证记录实际启动过 V1/V2 的本地/测试库）：
+  1) Flyway 启动校验会发现 V2 checksum 不一致，后端直接启动失败；
+  2) 若运维按 README 提示执行 flyway repair 后重启，V2 不会被重新执行，V3 仅执行
+     `UPDATE sys_user SET must_change_password = TRUE WHERE username='admin' AND password_hash='!'`，
+     旧库中 admin 的 password_hash 仍是已知口令 Admin@123456 的 BCrypt 哈希，因此该 UPDATE 不生效；
+     AdminPasswordInitializer 判断 hash 非空且不等于 '!' 后直接 return，也不会按安全配置初始化/轮换密码。
+  结果：升级后的旧库仍可使用公开已知口令 admin / Admin@123456 登录，且不强制改密，2026-12-19 报告高-04 的修复在升级路径上失效。
+建议：
+  1) 不要修改已发布的 V2 迁移文件（恢复其原始内容以保持 checksum 兼容）；在新增的 V3 迁移中直接把
+     旧默认 BCrypt 哈希（及占位符）替换为占位符 '!' 并置 must_change_password=TRUE，让启动初始化器统一轮换。
+  2) 补充“旧库（已执行旧版 V2）升级到 V3 后启动成功、默认口令失效且强制改密”的迁移测试/升级脚本验证。
+  3) 明确生产升级操作步骤，避免仅靠手工重建开发库或 flyway repair 掩盖问题。
+
+【中-03】修改密码接口审计日志明文记录原密码（oldPassword 未脱敏）
+严重级别：中
+文件位置：
+  - backend/src/main/java/com/concrete/platform/framework/audit/AuditAspect.java:41,131-146
+  - backend/src/main/java/com/concrete/platform/modules/system/controller/AuthController.java:68-76
+  - backend/src/main/java/com/concrete/platform/modules/system/dto/AuthDtos.java:46-52
+问题描述：
+  AuditAspect 的 SENSITIVE_FIELDS 仅包含 password、newpassword、passwordhash、token。
+  ChangePasswordRequest 的字段为 oldPassword / newPassword，其中 oldPassword 小写后为 "oldpassword"，
+  不在脱敏集合中。调用 PUT /api/auth/password 时，@Audit 切面会将请求参数序列化写入
+  sys_audit_log.request_params，导致用户当前/原密码以明文入库（成功和失败请求都会记录）。
+  审计日志可被 system:audit:list 持有者（含站点审计角色）查看，且可能被导出或备份。
+  复现步骤：任意用户登录后调用 PUT /api/auth/password（正确或错误原密码均可），管理员查询
+  GET /api/system/audit-logs?keyword=修改密码，requestParams 中出现明文 oldPassword。
+  预期结果：oldPassword 与 newPassword 均应显示为 ******。
+  实际结果：仅 newPassword 被脱敏，oldPassword 明文可见。
+建议：
+  1) 将 oldpassword 加入脱敏字段，或改为字段名包含 password/secret/token 等关键字统一脱敏。
+  2) 为此接口补充审计脱敏断言（请求参数中不得出现 oldPassword 明文），并排查历史审计日志中已写入的明文。
+
+【中-04】登录失败锁定可被用于账号锁定拒绝服务（可反复锁死 admin）
+严重级别：中
+文件位置：
+  - backend/src/main/java/com/concrete/platform/modules/system/service/AuthService.java:74-95
+  - backend/src/main/java/com/concrete/platform/modules/system/service/LoginAttemptService.java:31-47
+问题描述：
+  新增的登录失败锁定仅按账号计数，没有任何 IP/全局限流、验证码或解锁接口。任意未认证攻击者只需每 15 分钟
+  对 admin 提交 5 次错误密码（第 5 次触发锁定，之后锁定期内返回 429），即可持续使内置管理员无法登录；
+  同样可批量锁死已知用户名账号，造成可用性拒绝服务。
+建议：
+  1) 增加按 IP + 账号维度的滑动窗口限流与指数退避，达到阈值可引入验证码或仅对高失败 IP 限制；
+  2) 为管理员提供受控解锁能力或缩短/分级锁定时长，并监控锁定事件告警；
+  3) 补充并发/跨 IP 锁定场景测试，评估锁定策略对正常用户的影响。
+
+【中-05】组织移动未同步用户 site_id，站点归属与数据隔离语义不一致
+严重级别：中
+文件位置：
+  - backend/src/main/java/com/concrete/platform/modules/system/service/OrgService.java:119-169（update）
+  - backend/src/main/java/com/concrete/platform/modules/system/service/UserService.java:234-270（resolveOrgAndSite/findSiteId）
+问题描述：
+  90c753a 增加了组织层级与用户站点一致性校验，但 OrgService.update 允许将已有用户的部门移动到另一个站点下
+  （或随父节点整体移动），不会同步更新 sys_user.site_id，也未阻止该操作。移动后：
+  1) 用户的 sys_user.site_id 仍为旧站点，登录态 LoginUser.siteId 与数据范围仍按旧站点生效；
+  2) 其 orgId 指向的部门按父链 findSiteId 已解析为新站点，后续编辑用户不显式传 siteId 时 site_id 会被改为新站点；
+  3) 组织树可见范围、用户列表 siteId 过滤与审计 site_id 记录出现不一致，存在越站数据归属异常风险。
+建议：
+  1) 移动组织（尤其部门）时校验其下用户、以及被用户引用的部门；若涉及跨站点移动应拒绝，或事务内同步更新
+     相关用户 site_id 及后续审计/历史数据归属；
+  2) 站点（SITE）被用户引用时限制跨集团移动/变更父节点；
+  3) 增加“含用户的部门跨站移动应拒绝/同步更新”的测试。
+
+【中-06】改用 Cookie 会话后 CSRF 防护仅依赖 SameSite=Strict，且 Secure 默认关闭
+严重级别：中
+文件位置：
+  - backend/src/main/java/com/concrete/platform/framework/security/SecurityConfig.java:44（csrf.disable）
+  - backend/src/main/java/com/concrete/platform/modules/system/controller/AuthController.java:77-86
+  - backend/src/main/java/com/concrete/platform/framework/config/AppProperties.java（cookie.secure 默认 false）
+  - .env.example:24、docker-compose.yml:39（APP_COOKIE_SECURE 默认 false）
+问题描述：
+  90c753a 将认证从 Authorization 头改为 HttpOnly Cookie，但同时保留 csrf(csrf -> csrf.disable())，
+  所有写接口（POST/PUT/DELETE）仅依赖浏览器 SameSite=Strict 防护。对于同站子域攻击、旧浏览器/特殊客户端
+  或未来跨站嵌入场景，缺少 CSRF Token 或 Origin/Referer 二次校验；此外默认配置 APP_COOKIE_SECURE=false，
+  按默认 docker compose/HTTP 部署时会话 Cookie 会明文传输，存在被中间人窃取风险。
+建议：
+  1) 启用 CSRF Token（如 CookieCsrfTokenRepository + 前端携带 X-XSRF-TOKEN），或对状态变更请求强制
+     Origin/Referer 白名单校验；
+  2) 生产默认/文档强制 APP_COOKIE_SECURE=true 并要求 HTTPS + HSTS 终止；
+  3) 补充 CSRF 与 Secure Cookie 配置检查。
+
+【低-07】sys_audit_log.site_id 外键会阻塞历史站点删除并返回通用 409
+严重级别：低
+文件位置：
+  - backend/src/main/resources/db/migration/V3__security_hardening.sql:17
+  - backend/src/main/java/com/concrete/platform/modules/system/service/OrgService.java:173-188（delete）
+问题描述：
+  V3 为 sys_audit_log.site_id 增加 REFERENCES sys_org(id)。站点用户执行任意被审计写操作后即产生引用该站点的
+  审计记录；当管理员清理完站点下用户/子组织后尝试删除该站点时，OrgService.delete 仅检查下级组织与用户，
+  未处理审计日志外键，将抛出 DataIntegrityViolationException，被全局异常处理转为通用 409“数据约束冲突”。
+建议：
+  1) 外键使用 ON DELETE SET NULL（保留审计记录但清空站点引用），或在删除前给出明确的“存在审计日志”提示；
+  2) 增加“有审计记录的站点删除”测试。
+
+【低-08】README Git 状态再次过期
+严重级别：低
+文件位置：README.md:194-198
+问题描述：
+  README 写“当前 HEAD：5e5cd93”及“本次安全加固改动保留在工作区，未提交、未推送”，但实际安全加固已在
+  90c753a 提交且工作区干净；与上次低-13 同类问题再次出现。
+建议：删除易过期的 Git 状态细节，或交付时同步更新为实际 HEAD。
+
+【低-09】按钮权限仅校验直接父级菜单，未校验完整祖先菜单链
+严重级别：低
+文件位置：
+  - backend/src/main/java/com/concrete/platform/modules/system/service/RoleService.java:271-282
+  - backend/src/main/java/com/concrete/platform/modules/system/service/PermissionService.java:78-97
+问题描述：
+  validatePermissionIds 仅要求 BUTTON 的直接 parentId 在提交集合中，未要求该父菜单的上级菜单（例如
+  权限 id=10 的上级根菜单 id=1）一并提交。通过接口直接提交 [10,11] 可通过校验，但 menusForUser 构建树时
+  因 id=1 未授权，会把 id=10 提升为顶层菜单，造成菜单结构异常；前端树虽会自动勾选祖先，但后端约束不完整。
+  另外历史已存在的孤立按钮权限数据没有迁移修复。
+建议：递归校验所有祖先菜单权限均包含在 permissionIds 中，或在服务端自动补齐祖先菜单并返回实际保存集合；
+  提供历史角色权限数据检查脚本。
+
+====================================================================
+四、审查结论
+====================================================================
+存在 2 个高危问题（高-01 重置密码缺少目标账号权限边界，可越权接管高权限账号/内置管理员；
+高-02 修改已应用 V2 迁移且未轮换旧库默认管理员哈希，导致旧库升级失败或保留已知默认口令）及多项中低风险问题，
+本次代码检查不通过。建议优先修复高-01、高-02，并补充对应自动化回归测试（越权重置密码、旧库升级迁移与
+默认口令轮换、改密接口审计脱敏）后复检。
