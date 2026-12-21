@@ -1,0 +1,444 @@
+混凝土智力工厂平台 · 代码检查问题清单
+检查日期：2026-12-21
+检查角色：测试工程师
+检查方式：只读静态审查（未修改任何产品代码）
+
+====================================================================
+一、检查范围与环境说明
+====================================================================
+- 仓库：/workspace/jay-v3vk9kjm（origin = https://github.com/jaycnyz/jay.git）
+- 对比基线：origin/master（e97070b init）
+- 重点分支：origin/feature/m0-foundation（HEAD 3bcb9e7 feat: update workspace）
+- 审查范围：
+  1. 后端 backend/src/main/java 全部 M0 代码、Flyway V1-V5 迁移脚本、application.yml、pom.xml、Dockerfile；
+  2. 前端 frontend/src 全部页面/路由/状态/请求封装、vite.config.ts、nginx.conf、Dockerfile；
+  3. 部署与文档：docker-compose.yml、.env.example、README.md、docs/技术方案-v0.1.md；
+  4. 后端测试类与测试基础设施（AbstractIntegrationTest 及各 IntegrationTest）。
+- 已验证事实：
+  - 前端：`npm ci --offline` 与 `npm run build` 均通过（vue-tsc 无类型错误，Vite 构建成功，仅 Element Plus 主包体积提示）。
+  - 后端：当前检查环境未安装 JDK/Maven（java、mvn 命令不存在），未能重新执行 `mvn test`；后端问题为代码走查/静态分析结论，已在各条目中标注“已验证（代码走查）”或“待运行复现/推断”。
+  - 2026-12-19 报告中的高-01～高-05（角色越权、角色自提权、JWT 默认密钥、管理员默认口令、审计站点隔离）在当前分支中已看到对应修复代码，未发现原问题直接复现；但本次仍发现以下新问题/遗留问题。
+
+====================================================================
+二、问题清单（按严重程度排序）
+====================================================================
+
+【高-01】强制改密状态下 /api/auth/csrf 被 JWT 过滤器拦截，用户可能卡死在改密页且无法登出
+严重级别：高（功能阻断 / 安全流程不可用）
+验证状态：已验证（代码走查；未运行后端复现）
+文件位置：
+  - backend/src/main/java/com/concrete/platform/framework/security/JwtAuthenticationFilter.java:33-34,68-71,97-102
+  - backend/src/main/java/com/concrete/platform/modules/system/controller/AuthController.java:46-54
+  - frontend/src/api/request.ts:39-55
+
+问题描述：
+  JwtAuthenticationFilter.PASSWORD_CHANGE_ALLOWED_PATHS 仅包含
+  /api/auth/login、/api/auth/logout、/api/auth/me、/api/auth/password、/api/health，
+  未包含 /api/auth/csrf。
+  当用户处于 mustChangePassword=true 状态时，携带 CP_ACCESS_TOKEN Cookie 访问 GET /api/auth/csrf，
+  过滤器会先认证成功，再判定该 URI 不在白名单，直接返回 HTTP 403 + code=40301“请先修改初始密码”，
+  不会继续执行 CsrfToken 接口。
+
+  前端 request.ts 的请求拦截器对 POST/PUT/DELETE/PATCH 请求，在读取不到 XSRF-TOKEN Cookie 时会先
+  调用 `await instance.get('/auth/csrf')` 获取 CSRF 令牌。
+  而 XSRF-TOKEN 由 CookieCsrfTokenRepository 默认写入，是会话 Cookie（无 Max-Age，关闭浏览器即失效）；
+  CP_ACCESS_TOKEN 则带 Max-Age（默认 120 分钟）。
+  因此存在明确复现路径：强制改密用户关闭浏览器重开后，CP_ACCESS_TOKEN 仍在、XSRF-TOKEN 已丢失，
+  此时进入 /change-password 提交新密码会先请求 /api/auth/csrf 并得到 403，改密请求无法发出；
+  点击“退出登录”同样需要先取 CSRF，也会失败，用户无法自助改密也无法正常登出（只能手动清 Cookie 或等待令牌过期）。
+
+复现步骤（静态推导，环境需可运行后端）：
+  1. 管理员重置某用户密码（或首次初始化 admin 密码），使该用户 must_change_password=true；
+  2. 该用户登录成功（响应 data.mustChangePassword=true），浏览器获得 CP_ACCESS_TOKEN 与 XSRF-TOKEN；
+  3. 关闭浏览器后重新打开（或手动删除 XSRF-TOKEN 会话 Cookie，保留 CP_ACCESS_TOKEN）；
+  4. 访问 /change-password，输入原密码与新密码并提交；或点击退出登录；
+  5. 观察网络：GET /api/auth/csrf 返回 403，body 为 {"code":40301,"message":"请先修改初始密码",...}。
+
+预期结果：
+  强制改密期间应允许访问 /api/auth/csrf 获取 CSRF 令牌，用户可完成改密；登出也不应被阻塞。
+
+实际结果（代码走查结论）：
+  GET /api/auth/csrf 被 JwtAuthenticationFilter 返回 403 + 40301；前端无法获取 CSRF，PUT /api/auth/password
+  与 POST /api/auth/logout 均无法完成。
+
+建议：
+  1) 将 "/api/auth/csrf" 加入 PASSWORD_CHANGE_ALLOWED_PATHS；
+  2) 增加集成测试：mustChangePassword 用户仅携带会话 Cookie 访问 GET /api/auth/csrf 应返回 200，
+     并可完成 PUT /api/auth/password 与 POST /api/auth/logout。
+
+--------------------------------------------------------------------
+
+【高-02】默认 Docker Compose + Nginx 部署下客户端 IP 失真，登录锁定退化为“按用户名锁定”，且启用 trust-proxy 后 X-Forwarded-For 可伪造绕过
+严重级别：高（认证安全 / 审计合规 / 可用性）
+验证状态：已验证（代码与部署配置走查；运行期复现待环境验证）
+文件位置：
+  - backend/src/main/java/com/concrete/platform/modules/system/service/AuthService.java:71,74-93,182-190
+  - backend/src/main/java/com/concrete/platform/framework/audit/AuditAspect.java:151-157
+  - frontend/nginx.conf:15-24
+  - docker-compose.yml:29-44
+  - backend/src/main/resources/application.yml:41-48
+  - backend/src/main/java/com/concrete/platform/modules/system/service/LoginAttemptService.java:27-35,43-68
+
+问题描述（分为两个相互关联的点）：
+  (1) 默认 compose 部署中，浏览器经 nginx(8088) 反向代理到 backend(8080)，后端看到的 remoteAddr 是
+      nginx 容器 IP。docker-compose.yml 与 .env.example 默认 APP_TRUST_PROXY=false，
+      AuthService.resolveClientIp() 直接返回 request.getRemoteAddr()。
+      结果：
+      - 所有登录请求的 client_ip 都是 nginx 容器 IP，登录审计日志记录的 IP 全部失真；
+      - 登录失败锁定按「username + client_ip」记录，所有用户共享同一个 nginx IP，
+        任意攻击者只要对某用户名连续输错 5 次密码，即可使该用户名在 15 分钟内对所有人返回 429，
+        重新变成“账号级 DoS”，与设计目标（按来源 IP 隔离防 DoS）相反。
+  (2) 若运维按注释将 APP_TRUST_PROXY=true，则 nginx.conf 使用
+      `proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;`
+      （在客户端自带 XFF 后追加 $remote_addr），AuthService.resolveClientIp() 取 `forwarded.split(",")[0]`，
+      即取客户端可伪造的第一段。攻击者可每次更换 X-Forwarded-For 首段绕过登录失败锁定，并污染审计 IP。
+  (3) 另外，AuditAspect.clientIp() 无论 app.security.trust-proxy 是否为 false，始终优先读取
+      X-Forwarded-For 第一段；而 docker-compose.yml 又把 backend 8080 直接发布到宿主机，
+      直接访问后端即可伪造 CRUD 操作审计日志中的 IP，且与 AuthService 登录审计的 IP 口径不一致
+      （登录审计为 nginx IP，操作审计为 XFF 首段）。
+
+复现步骤（部署后）：
+  1. 按 README 使用 docker compose 启动（APP_TRUST_PROXY=false），从浏览器经 8088 登录，查看审计日志：
+     “登录”记录 ip 为 nginx 容器地址而非客户端真实 IP；
+  2. 对某已知用户名连续提交 5 次错误密码，再从另一台客户端用正确密码登录，仍返回 429（账号级锁定）；
+  3. 将 APP_TRUST_PROXY 改为 true 后，用 curl 携带不同 `X-Forwarded-For: 1.1.1.1`、`2.2.2.2` 连续错误登录，
+     可绕过 5 次锁定；审计日志 IP 显示为伪造值；
+  4. 直接访问宿主机 8080 端口执行任一 @Audit 写操作并携带伪造 X-Forwarded-For，审计记录 IP 为伪造值。
+
+预期结果：
+  登录锁定与审计日志应使用可信的真实客户端 IP；默认部署不应出现所有用户共享代理 IP 导致的账号级锁定，
+  且客户端不可通过请求头伪造 IP。
+
+实际结果：
+  默认 compose 下登录审计 IP 为 nginx IP、登录锁定退化为按用户名全局锁定；开启 trust-proxy 或直连 8080
+  时 X-Forwarded-For 可伪造，绕过锁定并污染审计。
+
+建议：
+  1) 统一 IP 解析逻辑：仅当 trust-proxy=true 时读取代理头，并明确取代理链中可信的右侧地址；
+  2) nginx 改为 `proxy_set_header X-Forwarded-For $remote_addr;`（覆盖而非追加），或后端使用 X-Real-IP
+     且仅信任 nginx；同时生产环境不要将 backend 8080 直接暴露公网；
+  3) AuditAspect.clientIp() 复用同一套 IP 解析策略，遵循 trust-proxy 配置；
+  4) 对 client_ip 做长度校验/截断（见低-04），避免超长 XFF 触发数据库字段溢出；
+  5) 增加集成测试覆盖代理场景与伪造 XFF 场景。
+
+--------------------------------------------------------------------
+
+【中-01】新建用户时未设置 must_change_password=true，管理员设置的“初始密码”可长期不修改
+严重级别：中（安全策略不一致 / 可能不符合规范）
+验证状态：已验证（代码走查）
+文件位置：
+  - backend/src/main/java/com/concrete/platform/modules/system/service/UserService.java:118-145
+  - backend/src/main/java/com/concrete/platform/modules/system/service/UserService.java:201-211（对比重置密码逻辑）
+  - backend/src/main/resources/db/migration/V3__security_hardening.sql:8
+  - docs/技术方案-v0.1.md:233,363
+
+问题描述：
+  V3 字段注释与设计表写明 must_change_password 为“是否需要强制修改密码（初始口令/管理员重置后为 TRUE）”。
+  重置密码 resetPassword() 正确设置了 mustChangePassword=true，但新增用户 create() 只写入
+  passwordHash 与 status=ENABLED，未设置 mustChangePassword=true；SysUser 字段默认 Boolean.FALSE。
+  因此管理员创建用户时设置的“初始密码”不会触发首次登录强制改密，管理员知晓该密码期间账号可持续使用同一密码。
+  说明：技术方案 4.4 仅明确“管理员重置密码或初始化管理员密码后置 true”，未明确新建用户，故该项属于规范/实现不一致风险，需产品/研发确认口径。
+
+复现步骤（静态推导）：
+  1. 管理员 POST /api/system/users，传 username、password（初始密码）、realName、orgId、roleIds；
+  2. 新用户使用该初始密码登录；
+  3. 观察登录响应 data.mustChangePassword 为 false，且可直接访问业务接口。
+
+预期结果：
+  若按“初始口令强制修改”的设计，应返回 mustChangePassword=true，并在改密前仅允许 /api/auth/me、/api/auth/csrf、/api/auth/password、/api/auth/logout。
+
+实际结果：
+  mustChangePassword=false，可直接使用初始密码长期访问。
+
+建议：
+  明确产品口径；若要求首次改密，在 UserService.create() 中设置 user.setMustChangePassword(true)，
+  并调整依赖“新建用户直接访问业务接口”的现有集成测试。
+
+--------------------------------------------------------------------
+
+【中-02】组织类型从 DEPARTMENT 改为 SITE 时未同步/校验已有用户 site_id，破坏组织与站点一致性
+严重级别：中（数据一致性 / 站点隔离语义）
+验证状态：已验证（代码走查；未运行复现）
+文件位置：
+  - backend/src/main/java/com/concrete/platform/modules/system/service/OrgService.java:144-170
+  - backend/src/main/java/com/concrete/platform/modules/system/service/OrgService.java:173-201
+  - backend/src/main/java/com/concrete/platform/modules/system/service/UserService.java:235-255
+
+问题描述：
+  OrgService.update() 在组织类型变化时只处理“原类型为 SITE 且被用户引用”的情况；
+  当管理员把一个 DEPARTMENT（无下级组织、但已有直属用户）的 parentId 改为集团根（id=1）并把 orgType 改为 SITE 时：
+  - validateHierarchy(GROUP, SITE) 合法；
+  - existsByParentId(deptId)=false；
+  - 原类型不是 SITE，跳过 countBySiteId 检查；
+  - 保存后调用 syncSubtreeUserSiteId()，该方法开头对 SITE/GROUP 直接 return。
+  结果是该部门下原有用户的 org_id 指向新的 SITE 组织，但 site_id 仍指向原站点，形成组织与站点归属不一致。
+  后续：
+  - 该用户可能被原站点管理员按 site_id 过滤管理，而组织已属于新站点；
+  - 再次编辑该用户且不传 siteId 时，resolveOrgAndSite() 会按新组织推导出新的 site_id 并静默改写，状态前后不一致；
+  - 依赖 site_id 的站点数据隔离语义被破坏。
+
+复现步骤（基于 V2 种子数据）：
+  1. 管理员在部门 3（DEPT-PROD，父节点为站点 2）下创建一个直属用户（不传 siteId 或传 2），系统推导 site_id=2；
+  2. 管理员 PUT /api/system/orgs/3，body：
+     {"parentId":1,"code":"DEPT-PROD","name":"生产部","orgType":"SITE","sortOrder":1,"status":"ENABLED"}
+     （前提：部门 3 无下级组织，当前实现会返回 200）；
+  3. 查询该用户：orgId=3，orgName=生产部（现为 SITE），但 siteId 仍为 2；
+  4. 再次以 orgId=3 且不传 siteId 更新该用户，siteId 被改为 3。
+
+预期结果：
+  已有用户引用的 DEPARTMENT 不允许直接改为 SITE；或在类型变更时同步重算该组织及子树的用户 site_id 并校验一致性。
+
+实际结果：
+  允许改类型但不同步用户 site_id，造成数据不一致。
+
+建议：
+  1) 类型变更时禁止将任何已有用户（含 org_id 直接引用者）的 DEPARTMENT 改为 SITE，或同步更新其 site_id；
+  2) 修正 SecurityHardeningIntegrationTest 中“SITE→DEPARTMENT 被拒绝”的用例：当前该请求实际被层级校验
+     （GROUP 下不能放 DEPARTMENT）提前拒绝，并未真正覆盖“被用户引用的站点不可修改类型”的 countBySiteId 分支；
+  3) 补充“DEPARTMENT→SITE”与“有用户部门改类型”的回归测试。
+
+--------------------------------------------------------------------
+
+【中-03】SELF 数据范围用户无法编辑本人资料（assertSiteScope 仅放行 ALL/SITE）
+严重级别：中（功能缺陷 / 数据范围实现不一致）
+验证状态：已验证（代码走查）
+文件位置：
+  - backend/src/main/java/com/concrete/platform/modules/system/service/UserService.java:147-175（update 调用 assertSiteScope）
+  - backend/src/main/java/com/concrete/platform/modules/system/service/UserService.java:345-373（assertCanAccess / assertSiteScope）
+  - docs/技术方案-v0.1.md:351
+
+问题描述：
+  技术方案 4.3 约定：非 ALL 范围用户被限定在本人站点（SITE）或本人（SELF）内。
+  UserService.update() 先调用 assertCanManageTarget()（其中 assertCanAccess 允许 SELF 访问本人），
+  随后又调用 assertSiteScope(current, org.siteId())；而 assertSiteScope() 只允许：
+  - isAllScope()；或
+  - dataScope=SITE 且 current.siteId 等于目标 siteId。
+  对 dataScope=SELF 的用户，即使目标是其本人且 org/site 不变，也会直接抛出 403“只能管理本站范围内的用户”。
+  对比：UserService.get(self) 可访问，UserService.resetPassword(self) 未调用 assertSiteScope 可执行，
+  行为不一致；前端仍会给有 system:user:update 的 SELF 用户展示“编辑”按钮，点击保存必失败。
+
+复现步骤：
+  1. 管理员创建角色 R：dataScope=SELF，permissionIds 包含 10(system:user:list)、12(system:user:update)；
+  2. 创建用户 U，分配角色 R，所属组织/站点为站点 2；
+  3. 用 U 登录，GET /api/system/users/{U} 返回 200；
+  4. PUT /api/system/users/{U}，body 为本人 realName/orgId/siteId/roleIds（保持不变）；
+  5. 返回 403 {"code":40300,"message":"只能管理本站范围内的用户"}。
+
+预期结果：
+  SELF 范围用户应可管理本人（至少编辑本人非权限敏感资料）；或明确禁止并在接口/前端一致处理。
+
+实际结果：
+  SELF 用户连本人资料都无法编辑，且与 get/resetPassword 行为不一致。
+
+建议：
+  1) assertSiteScope 中增加对 SELF 且目标为 current.getId() 的放行（同时仍要防止通过角色分配提权）；
+  2) 或明确 SELF 不允许 user:update 并统一前端按钮与接口行为；
+  3) 增加 SELF 范围用户的编辑/重置密码集成测试。
+
+--------------------------------------------------------------------
+
+【中-04】管理员重置密码后未清除登录失败锁定记录，用户改密后仍被 429 锁定
+严重级别：中（可用性 / 运维恢复流程）
+验证状态：已验证（代码走查）
+文件位置：
+  - backend/src/main/java/com/concrete/platform/modules/system/service/UserService.java:201-211
+  - backend/src/main/java/com/concrete/platform/modules/system/service/AuthService.java:74-93
+  - backend/src/main/java/com/concrete/platform/modules/system/service/LoginAttemptService.java:27-35
+
+问题描述：
+  登录失败计数与锁定记录已迁移到 sys_login_attempt(username, client_ip)，按用户名+IP 维度保存。
+  UserService.resetPassword() 只更新 sys_user 的密码、must_change_password、token_version，
+  未清理 sys_login_attempt 中该用户名的记录。
+  因此某用户被锁定后，管理员重置其密码，用户使用新密码从同一 IP 登录，AuthService.login() 仍会在校验密码前
+  命中 isLocked() 返回 HTTP 429 + 42900，直到锁定自然过期（默认 15 分钟）；管理员无法通过重置密码立即解锁。
+
+复现步骤：
+  1. 对已有用户 U 从同一来源 IP 连续提交 5 次错误密码，第 6 次登录返回 429；
+  2. 管理员调用 PUT /api/system/users/{U}/password/reset 设置新密码，返回 200；
+  3. 立即使用新密码从同一来源 IP 登录；
+  4. 预期成功（或进入强制改密），实际仍返回 429“登录失败次数过多，请稍后再试”。
+
+预期结果：
+  管理员重置密码后应清除该用户名的登录失败/锁定记录，使新密码可立即使用。
+
+实际结果：
+  sys_login_attempt 记录保留，仍被锁定。
+
+建议：
+  UserService.resetPassword() 中增加 `DELETE FROM sys_login_attempt WHERE username = ?`（或按用户当前用户名清理）；
+  可同时在 AuthService.changePassword() 中清理当前用户名+IP 记录；补充“锁定→重置密码→立即登录成功”的测试。
+
+--------------------------------------------------------------------
+
+【中-05】后端集成测试共享同一内嵌 PostgreSQL，存在跨测试类顺序依赖，OrgDictIntegrationTest 可能随执行顺序失败
+严重级别：中（测试可靠性 / CI 稳定性）
+验证状态：已验证（代码走查；本环境无 JDK/Maven，未实际运行验证）
+文件位置：
+  - backend/src/test/java/com/concrete/platform/AbstractIntegrationTest.java:38-53
+  - backend/src/test/java/com/concrete/platform/OrgDictIntegrationTest.java:21-27
+  - backend/src/test/java/com/concrete/platform/SecurityHardeningIntegrationTest.java:639-654
+  - backend/src/main/java/com/concrete/platform/modules/system/service/OrgService.java:46-65,109
+
+问题描述：
+  AbstractIntegrationTest 使用 static EmbeddedPostgres，同一测试 JVM 内所有测试类共享同一个数据库实例；
+  且各测试类未使用 @DirtiesContext 或独立 schema，测试间数据互相可见。
+  OrgDictIntegrationTest.orgTreeContainsSeedHierarchy() 断言：
+    $.data[0].children[0].orgType == SITE
+    $.data[0].children[0].children.length() == 2
+  但 SecurityHardeningIntegrationTest.createOrg() 创建站点时未传 sortOrder，OrgService.create() 默认写 0；
+  而 V2 种子站点“一号搅拌站”sortOrder=1。组织树按 sort_order ASC, id ASC 排序，
+  因此只要 SecurityHardeningIntegrationTest 先于 OrgDictIntegrationTest 执行（JUnit 5 默认类顺序为确定性但非直观顺序，
+  Surefire 亦可能随文件系统顺序变化），集团根下的 children[0] 就会是测试新建的站点（children 长度为 0），
+  导致 OrgDictIntegrationTest 的种子层级断言失败。该问题与业务代码无关，但会造成 CI 偶发/环境相关失败。
+
+复现步骤：
+  1. 调整测试类执行顺序（如仅运行 SecurityHardeningIntegrationTest 后再运行 OrgDictIntegrationTest，
+     或使用 -Dtest=SecurityHardeningIntegrationTest,OrgDictIntegrationTest 调整顺序）；
+  2. 观察 OrgDictIntegrationTest.orgTreeContainsSeedHierarchy 对 children[0].children.length()==2 的断言失败。
+
+预期结果：
+  各测试类相互独立，任意执行顺序均应通过。
+
+实际结果：
+  存在跨测试类状态污染与顺序依赖风险。
+
+建议：
+  1) 为每个测试类使用独立 schema/数据库，或在 @BeforeEach/@AfterEach 清理测试数据；
+  2) 测试辅助方法显式传 sortOrder，避免影响种子排序断言；
+  3) 种子数据断言改为按 code 查找站点（如查找 SITE-001）而不是依赖 children[0] 下标。
+
+--------------------------------------------------------------------
+
+【低-01】文档、注释与实现不一致（规范符合性问题）
+严重级别：低（文档/交付规范）
+验证状态：已验证（代码与文档比对）
+文件位置与问题：
+  1) README.md:200-203 仍写“当前分支 feature/m0-foundation（HEAD 47a9956）”“改动保留在工作区，未提交、未推送”；
+     实际 origin/feature/m0-foundation 已到 3bcb9e7，工作区干净且远端分支已存在（本仓库可 git ls-remote 看到）。
+  2) README.md:146 仍描述“增加 failed_login_count / locked_until，连续失败达到阈值锁定账号并返回 HTTP 429”，
+     但 V5 已删除这两个字段，实际实现为 sys_login_attempt(username, client_ip) 按用户名+来源 IP 锁定；
+     同文件 142 行已写新方案，前后矛盾。
+  3) README.md:35 目录树迁移说明只列 V1/V2/V3，漏列 V4/V5（同文件 59 行已列 V1-V5）。
+  4) backend/src/main/resources/db/migration/V2__seed_data.sql:2 注释仍写“默认管理员账号：admin / Admin@123456”，
+     实际由 V4 失效该哈希并由 AdminPasswordInitializer 重新初始化；注释易误导部署人员。
+  5) backend/src/main/resources/db/migration/V3__security_hardening.sql:13 注释“新库中管理员密码为占位符”与最终 V2
+     实际写入 BCrypt 哈希不一致（由 V4 再失效）。
+  6) docs/技术方案-v0.1.md:359 写 JWT 为 HS384；JwtService.java:36,53 使用 Keys.hmacShaKeyFor + signWith(key)，
+     算法随密钥长度变化（32-47 字节 HS256、48-63 字节 HS384、64+ 字节 HS512；README 推荐的 `openssl rand -base64 48`
+     产生 64 字节 ASCII 实际为 HS512）。
+  7) README.md:152-156 验证结果日期仍为 2026-12-19，未反映 2026-12-21 最新提交后的验证状态（且本次环境无法重跑后端测试）。
+建议：
+  同步更新上述文档与注释，避免交付验收时以过期说明为准。
+
+--------------------------------------------------------------------
+
+【低-02】Flyway V2 校验和历史中间版本风险（若曾用 90c753a 初始化过数据库）
+严重级别：低～中（部署升级风险）
+验证状态：已验证（Git 历史）；对既有数据库的影响为推断
+文件位置：
+  - backend/src/main/resources/db/migration/V2__seed_data.sql（最终内容 = 2be7c37 原始版本）
+  - 提交历史：2be7c37 -> 90c753a（把 V2 的 admin 哈希改为占位符 '!'）-> 6116929（恢复 V2 原始哈希并新增 V4）
+  - README.md:61 声称旧库升级“无需执行 flyway repair”
+问题描述：
+  最终分支的 V2 与最初 2be7c37 版本一致，Flyway 校验和可匹配最初旧库。
+  但历史提交 90c753a 曾修改 V2 内容（写入占位符 '!'）；任何在该中间版本期间初始化/执行过迁移的数据库，
+  flyway_schema_history 中记录的 V2 校验和对应“占位符版本”。升级到最终分支后 V2 内容回退，Flyway validate 会报
+  checksum mismatch，应用启动失败，需要 `flyway repair`（与 README 声明不符）。
+  说明：若团队/测试环境只使用过 2be7c37 旧库或全新库，则不会触发；建议确认是否存在中间版本库。
+建议：
+  检查现有开发/测试库 flyway_schema_history 的 V2 checksum；如有中间版本库，在升级说明中补充 repair 步骤或迁移方案。
+
+--------------------------------------------------------------------
+
+【低-03】RbacRepository.findRolesByUserIds 未过滤停用角色，与 findRolesByUserId 不一致
+严重级别：低（数据展示/分配一致性）
+验证状态：已验证（代码走查）
+文件位置：
+  - backend/src/main/java/com/concrete/platform/modules/system/repository/RbacRepository.java:32-59
+  - backend/src/main/java/com/concrete/platform/modules/system/service/UserService.java:275-306,375-417
+问题描述：
+  findRolesByUserId() 过滤了 `r.status = 'ENABLED'`（用于鉴权和权限边界判断），
+  而 findRolesByUserIds()（用于用户列表/详情 toVoList）没有过滤角色状态。
+  因此用户被分配停用角色后，接口返回的 roles/roleIds 仍显示该角色，但该角色实际不授予任何权限；
+  同时 validateRoleIds() 仅校验角色存在/范围/权限，不校验角色状态，允许给用户分配已停用角色。
+  另外 findPermissionCodesByRoleIds() 未过滤权限/角色状态，用于边界校验时会把停用权限也纳入比较（可能过度限制或口径不一致）。
+建议：
+  统一口径：用户角色展示与分配均只考虑 ENABLED 角色（或在 UI 明确标识停用角色）；权限边界查询统一过滤
+  p.status='ENABLED' AND r.status='ENABLED'。
+
+--------------------------------------------------------------------
+
+【低-04】LoginAttemptService 的 client_ip 未截断且表无清理机制
+严重级别：低（健壮性 / 存储增长）
+验证状态：已验证（代码与表结构走查）
+文件位置：
+  - backend/src/main/java/com/concrete/platform/modules/system/service/LoginAttemptService.java:27-35,43-68
+  - backend/src/main/resources/db/migration/V5__login_attempt_and_audit_site.sql:2-9
+问题描述：
+  sys_login_attempt.client_ip 为 VARCHAR(64)。当 APP_TRUST_PROXY=true 时 clientIp 来自 X-Forwarded-For 首段，
+  若请求头超过 64 字符，registerFailure() 的 INSERT/UPDATE 可能抛 DataIntegrityViolationException，
+  使登录失败请求返回 500 而非 401/429（审计日志侧已有 truncate(ip,64)，两处不一致）。
+  同时 sys_login_attempt 没有过期清理任务，攻击者用大量用户名+来源 IP 组合失败登录会使表持续增长。
+建议：
+  clientIp 入库前截断/校验长度；对 sys_login_attempt 增加过期记录清理（如 locked_until 过期且 updated_at 较早）或定期任务。
+
+--------------------------------------------------------------------
+
+【低-05】Docker Compose 默认 APP_COOKIE_SECURE=true 与默认 HTTP 入口不一致，手工配置 .env 易导致登录失败
+严重级别：低（部署易用性）
+验证状态：已验证（配置走查）
+文件位置：
+  - docker-compose.yml:40（APP_COOKIE_SECURE 默认 true）
+  - .env.example:25-26（示例值 false）
+  - frontend/nginx.conf:1-2（仅 listen 80，无 TLS）
+  - README.md:112,118-120
+问题描述：
+  Compose 中前端 Nginx 只暴露 HTTP 80（宿主机 8088），未配置 TLS；但 compose 的 APP_COOKIE_SECURE 默认值为 true。
+  按 README 复制 .env.example 时示例值为 false，可正常本地登录；但若运维手工新建 .env 只填写必填的
+  DB_PASSWORD 与 APP_JWT_SECRET，未设置 APP_COOKIE_SECURE，则默认 true 会导致浏览器在 HTTP 下拒绝
+  保存/发送 CP_ACCESS_TOKEN，出现“登录成功但随后 /api/auth/me 401 循环”。
+建议：
+  在 README/Compose 注释中明确 HTTP 部署必须显式 APP_COOKIE_SECURE=false；或按部署形态拆分 dev/prod 配置，
+  避免默认值与默认端口协议冲突。
+
+--------------------------------------------------------------------
+
+【低-06】其他次要问题（不影响 M0 主流程，建议后续处理）
+严重级别：低
+验证状态：代码走查
+1) 审计日志 IP 不一致/缺失：
+   - AuthService.logout()（AuthService.java:127-130）写审计时 ip 传 null，登出审计无来源 IP；
+   - AuthAspect 与 AuthService 两套 IP 解析口径不同（详见高-02）。
+2) 审计写入租户默认值硬编码：
+   - AuditLogService.record()（AuditLogService.java:59）tenantId 为空时固定 1L，而非 appProperties.getTenant().getDefaultId()；
+     当前默认租户为 1 无影响，后续调整默认租户或扩展多租户时会写入错误租户。
+3) 登录用户名枚举/时序侧信道：
+   - AuthService.login() 对不存在的用户不执行 BCrypt 校验也不记录失败计数，已存在用户连续失败会返回 429；
+     攻击者可据此判断用户名是否存在（响应耗时与 429 行为不同）。M0 风险较低，建议统一失败处理或延迟。
+4) 角色权限树父子约束仅覆盖 BUTTON→父 MENU：
+   - RoleService.validatePermissionIds()（RoleService.java:269-277）只要求按钮权限包含其 parentId 菜单，
+     未要求菜单包含其上级目录（如 system:user:list 不强制包含 system）；可能配置出挂在根级的菜单或空目录，
+     建议补充菜单父级校验或明确允许。
+5) 前端并发写请求 CSRF 竞态：
+   - request.ts:40-55 在 XSRF-TOKEN 缺失时每个并发写请求都会各自 GET /auth/csrf；若多个 POST/PUT 同时首次触发，
+     可能拿到不同 token 并互相覆盖 Cookie，导致部分请求 403。建议对 /auth/csrf 请求做单例 Promise 去重。
+6) Docker Compose 直接暴露 postgres:5432 与 backend:8080 到宿主机：
+   - 生产/私有化部署应评估仅内网暴露或绑定 127.0.0.1，避免绕过 Nginx 直接访问后端/数据库（当前 README 已提示
+     后端健康检查 8080，但未列为安全限制）。
+7) 输入长度校验：
+   - AuthDtos.LoginRequest 的 username/password 仅有 @NotBlank，无 @Size 上限；超长输入会进入查询/BCrypt 校验，
+     建议增加合理上限（如 username 64、password 128）。
+
+====================================================================
+三、检查结论
+====================================================================
+本次代码检查不通过。
+存在 2 项高优先级问题（强制改密状态下 CSRF 接口被拦截导致改密/登出不可用；默认代理部署下 IP 失真、
+登录锁定可被绕过或退化为账号级 DoS、审计 IP 可伪造），以及 5 项中优先级问题（新建用户初始密码未强制改密、
+DEPARTMENT→SITE 类型变更导致 site_id 不一致、SELF 范围无法编辑本人、重置密码不清除登录锁定、测试共享库顺序依赖）。
+建议优先修复高-01、高-02 与中-02，并补充相应自动化回归测试后复检。
+
+说明：
+- 上述“已验证”条目来自对 origin/feature/m0-foundation（3bcb9e7）源码、SQL、配置与测试代码的逐行审查；
+- 后端未在本环境运行测试（缺少 JDK/Maven），相关运行期行为需在具备 JDK 17 + Maven 的环境按复现步骤确认；
+- 前端已实际执行 `npm ci --offline` 与 `npm run build`，构建通过。
