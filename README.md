@@ -193,6 +193,5 @@ docker compose up -d --build
 
 ## Git 状态
 
-- 当前分支：`trae/agent-5a39db1883342eb2`
-- 当前 HEAD：`5e5cd93 feat: update workspace`（基于 `master` 历史，未改写历史）
-- 本次安全加固改动保留在工作区，**未提交、未推送**。
+- 功能分支：`feature/m0-foundation`（由 M0 工程快照提交 `90c753a` 派生，未改动 `master`）
+- 本期 M0 工程与安全加固改动已提交至 `feature/m0-foundation`，`master` 保持原样未推送。
