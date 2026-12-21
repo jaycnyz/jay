@@ -85,6 +85,30 @@ const routes: RouteRecordRaw[] = [
         name: 'M1Dashboard',
         component: () => import('@/views/m1/dashboard/index.vue'),
         meta: { title: '订单看板', permission: 'm1:dashboard:view' }
+      },
+      {
+        path: 'm2/lines',
+        name: 'M2Lines',
+        component: () => import('@/views/m2/line/index.vue'),
+        meta: { title: '产线产能', permission: 'm2:line:list' }
+      },
+      {
+        path: 'm2/schedule',
+        name: 'M2Schedule',
+        component: () => import('@/views/m2/schedule/index.vue'),
+        meta: { title: '排产看板', permission: 'm2:schedule:list' }
+      },
+      {
+        path: 'm2/tasks',
+        name: 'M2Tasks',
+        component: () => import('@/views/m2/task/index.vue'),
+        meta: { title: '生产任务单', permission: 'm2:task:list' }
+      },
+      {
+        path: 'm2/handovers',
+        name: 'M2Handovers',
+        component: () => import('@/views/m2/handover/index.vue'),
+        meta: { title: '交接班记录', permission: 'm2:handover:list' }
       }
     ]
   },

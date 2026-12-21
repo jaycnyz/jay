@@ -62,7 +62,7 @@ public class M1ScopeService {
         return orgs.stream()
                 .filter(o -> SystemConstants.ORG_TYPE_SITE.equals(o.getOrgType()))
                 .map(SysOrg::getId)
-                .findFirst()
+                .min(Long::compareTo)
                 .orElseThrow(() -> BizException.badRequest("请先维护站点组织"));
     }
 
