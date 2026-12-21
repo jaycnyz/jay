@@ -73,7 +73,7 @@ class UserRoleIntegrationTest extends AbstractIntegrationTest {
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(json(Map.of("status", "DISABLED"))))
                 .andExpect(status().isOk());
-        mockMvc.perform(post("/api/auth/login")
+        mockMvc.perform(withCsrf(post("/api/auth/login"))
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(json(Map.of("username", username, "password", newPassword))))
                 .andExpect(status().isForbidden());

@@ -14,6 +14,8 @@ import jakarta.servlet.http.HttpServletResponse;
 import jakarta.validation.Valid;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.ResponseCookie;
+import org.springframework.security.web.csrf.CookieCsrfTokenRepository;
+import org.springframework.security.web.csrf.CsrfToken;
 import org.springframework.web.bind.annotation.CookieValue;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -23,16 +25,32 @@ import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
+import java.util.Map;
+
 @RestController
 @RequestMapping("/api/auth")
 public class AuthController {
 
     private final AuthService authService;
     private final AppProperties appProperties;
+    private final CookieCsrfTokenRepository csrfTokenRepository;
 
-    public AuthController(AuthService authService, AppProperties appProperties) {
+    public AuthController(AuthService authService,
+                          AppProperties appProperties,
+                          CookieCsrfTokenRepository csrfTokenRepository) {
         this.authService = authService;
         this.appProperties = appProperties;
+        this.csrfTokenRepository = csrfTokenRepository;
+    }
+
+    @GetMapping("/csrf")
+    public ApiResponse<Map<String, String>> csrf(HttpServletRequest request, HttpServletResponse response) {
+        CsrfToken token = csrfTokenRepository.loadToken(request);
+        if (token == null) {
+            token = csrfTokenRepository.generateToken(request);
+            csrfTokenRepository.saveToken(token, request, response);
+        }
+        return ApiResponse.ok(Map.of("token", token.getToken(), "headerName", token.getHeaderName()));
     }
 
     @PostMapping("/login")

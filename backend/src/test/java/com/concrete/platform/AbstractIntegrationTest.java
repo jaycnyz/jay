@@ -3,6 +3,7 @@ package com.concrete.platform;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.zonky.test.db.postgres.embedded.EmbeddedPostgres;
+import jakarta.servlet.http.Cookie;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -11,19 +12,22 @@ import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
+import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.Map;
 
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 /**
  * 集成测试基类：使用内嵌 PostgreSQL 启动完整 Spring 上下文（含 Flyway 迁移），不依赖外部数据库。
  */
 @SpringBootTest(properties = {
         "app.jwt.secret=unit-test-jwt-secret-for-integration-tests-0123456789",
-        "app.admin.initial-password=Admin@123456",
+        "app.admin.initial-password=TestAdmin@123456",
         "app.admin.force-password-change=false",
         "app.security.max-login-failures=5",
         "app.security.lock-minutes=15"
@@ -54,8 +58,21 @@ public abstract class AbstractIntegrationTest {
     @Autowired
     protected ObjectMapper objectMapper;
 
+    /**
+     * 为写请求附加真实 Cookie 会话所需的双提交 CSRF 令牌（不使用会改写过滤器仓库的测试后处理器）。
+     */
+    protected MockHttpServletRequestBuilder withCsrf(MockHttpServletRequestBuilder builder) throws Exception {
+        MvcResult result = mockMvc.perform(get("/api/auth/csrf"))
+                .andExpect(status().isOk())
+                .andReturn();
+        JsonNode data = readBody(result).path("data");
+        String token = data.path("token").asText();
+        String headerName = data.path("headerName").asText();
+        return builder.cookie(new Cookie("XSRF-TOKEN", token)).header(headerName, token);
+    }
+
     protected String login(String username, String password) throws Exception {
-        MvcResult result = mockMvc.perform(post("/api/auth/login")
+        MvcResult result = mockMvc.perform(withCsrf(post("/api/auth/login"))
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(objectMapper.writeValueAsString(Map.of("username", username, "password", password))))
                 .andReturn();
@@ -67,7 +84,7 @@ public abstract class AbstractIntegrationTest {
     }
 
     protected String loginAsAdmin() throws Exception {
-        return login("admin", "Admin@123456");
+        return login("admin", "TestAdmin@123456");
     }
 
     protected JsonNode readBody(MvcResult result) throws Exception {

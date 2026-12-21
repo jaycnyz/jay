@@ -93,6 +93,8 @@ public class AppProperties {
     public static class Security {
         private int maxLoginFailures = 5;
         private int lockMinutes = 15;
+        /** 是否信任反向代理传入的 X-Forwarded-For 作为客户端 IP（仅在后端不直接对外暴露时开启） */
+        private boolean trustProxy = false;
 
         public int getMaxLoginFailures() {
             return maxLoginFailures;
@@ -109,10 +111,18 @@ public class AppProperties {
         public void setLockMinutes(int lockMinutes) {
             this.lockMinutes = lockMinutes;
         }
+
+        public boolean isTrustProxy() {
+            return trustProxy;
+        }
+
+        public void setTrustProxy(boolean trustProxy) {
+            this.trustProxy = trustProxy;
+        }
     }
 
     public static class Cookie {
-        private boolean secure = false;
+        private boolean secure = true;
 
         public boolean isSecure() {
             return secure;

@@ -21,6 +21,39 @@ const instance = axios.create({
   withCredentials: true
 })
 
+function readCookie(name: string): string {
+  const prefix = `${name}=`
+  const parts = document.cookie ? document.cookie.split('; ') : []
+  for (const part of parts) {
+    if (part.startsWith(prefix)) {
+      try {
+        return decodeURIComponent(part.substring(prefix.length))
+      } catch {
+        return part.substring(prefix.length)
+      }
+    }
+  }
+  return ''
+}
+
+// 写请求自动携带双提交 CSRF 令牌（XSRF-TOKEN Cookie → X-XSRF-TOKEN 请求头）；首次缺失时先获取令牌
+instance.interceptors.request.use(async (config) => {
+  const method = (config.method || 'get').toLowerCase()
+  if (['post', 'put', 'delete', 'patch'].includes(method)) {
+    let csrfToken = readCookie('XSRF-TOKEN')
+    const url = config.url || ''
+    if (!csrfToken && !url.includes('/auth/csrf')) {
+      await instance.get('/auth/csrf')
+      csrfToken = readCookie('XSRF-TOKEN')
+    }
+    if (csrfToken) {
+      config.headers = config.headers || ({} as never)
+      ;(config.headers as unknown as Record<string, string>)['X-XSRF-TOKEN'] = csrfToken
+    }
+  }
+  return config
+})
+
 instance.interceptors.response.use(
   (response) => {
     const body = response.data as ApiResponse<unknown>

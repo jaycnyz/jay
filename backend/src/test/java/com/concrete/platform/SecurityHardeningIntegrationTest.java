@@ -1,6 +1,7 @@
 package com.concrete.platform;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import jakarta.servlet.http.Cookie;
 import org.junit.jupiter.api.Test;
 import org.springframework.http.MediaType;
 import org.springframework.test.web.servlet.MvcResult;
@@ -10,6 +11,7 @@ import java.util.List;
 import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
@@ -258,12 +260,12 @@ class SecurityHardeningIntegrationTest extends AbstractIntegrationTest {
         createUser(adminToken, username, password, SITE_ONE_ID, SITE_ONE_ID, List.of());
 
         for (int i = 0; i < 5; i++) {
-            mockMvc.perform(post("/api/auth/login")
+            mockMvc.perform(withCsrf(post("/api/auth/login"))
                             .contentType(MediaType.APPLICATION_JSON)
                             .content(json(Map.of("username", username, "password", "Wrong@123456"))))
                     .andExpect(status().isUnauthorized());
         }
-        mockMvc.perform(post("/api/auth/login")
+        mockMvc.perform(withCsrf(post("/api/auth/login"))
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(json(Map.of("username", username, "password", password))))
                 .andExpect(status().isTooManyRequests())
@@ -429,6 +431,226 @@ class SecurityHardeningIntegrationTest extends AbstractIntegrationTest {
                                 "roleIds", List.of()
                         ))))
                 .andExpect(status().isBadRequest());
+    }
+
+    @Test
+    void userManagerCannotOperateHigherPrivilegeOrAdminAccounts() throws Exception {
+        String adminToken = loginAsAdmin();
+        String suffix = uniqueSuffix();
+        String password = "Manage@123456";
+
+        long managerRoleId = createRole(adminToken, "USER_MGR2_" + suffix, "SITE", List.of(10, 11, 12, 13, 14));
+        long higherRoleId = createRole(adminToken, "HIGHER_" + suffix, "SITE", List.of(20));
+        long higherUserId = createUser(adminToken, "higher_" + suffix, password, SITE_ONE_ID, SITE_ONE_ID,
+                List.of(higherRoleId));
+        long adminInSiteId = createUser(adminToken, "admininsite_" + suffix, password, SITE_ONE_ID, SITE_ONE_ID,
+                List.of(1L));
+        createUser(adminToken, "mgr2_" + suffix, password, SITE_ONE_ID, SITE_ONE_ID, List.of(managerRoleId));
+        String managerToken = login("mgr2_" + suffix, password);
+
+        // 不能重置同站更高权限账号密码
+        mockMvc.perform(put("/api/system/users/" + higherUserId + "/password/reset")
+                        .header("Authorization", bearer(managerToken))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json(Map.of("password", "Hacked@123456"))))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code").value(40300));
+
+        // 不能编辑、停用、删除更高权限账号
+        mockMvc.perform(put("/api/system/users/" + higherUserId)
+                        .header("Authorization", bearer(managerToken))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json(Map.of(
+                                "realName", "被越权修改",
+                                "orgId", SITE_ONE_ID,
+                                "siteId", SITE_ONE_ID,
+                                "roleIds", List.of()
+                        ))))
+                .andExpect(status().isForbidden());
+        mockMvc.perform(put("/api/system/users/" + higherUserId + "/status")
+                        .header("Authorization", bearer(managerToken))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json(Map.of("status", "DISABLED"))))
+                .andExpect(status().isForbidden());
+        mockMvc.perform(delete("/api/system/users/" + higherUserId)
+                        .header("Authorization", bearer(managerToken)))
+                .andExpect(status().isForbidden());
+
+        // 不能重置同站拥有 ADMIN 角色的账号密码
+        mockMvc.perform(put("/api/system/users/" + adminInSiteId + "/password/reset")
+                        .header("Authorization", bearer(managerToken))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json(Map.of("password", "Hacked@123456"))))
+                .andExpect(status().isForbidden());
+
+        // 管理员不受该边界限制
+        mockMvc.perform(put("/api/system/users/" + higherUserId + "/password/reset")
+                        .header("Authorization", bearer(adminToken))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json(Map.of("password", "AdminReset@123456"))))
+                .andExpect(status().isOk());
+    }
+
+    @Test
+    void changePasswordAuditMasksOldAndNewPasswords() throws Exception {
+        String adminToken = loginAsAdmin();
+        String suffix = uniqueSuffix();
+        String username = "pwd_audit_" + suffix;
+        String oldPassword = "OldPwd@123456";
+        String newPassword = "NewPwd@123456";
+        createUser(adminToken, username, oldPassword, SITE_ONE_ID, SITE_ONE_ID, List.of());
+        String userToken = login(username, oldPassword);
+
+        mockMvc.perform(put("/api/auth/password")
+                        .header("Authorization", bearer(userToken))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json(Map.of("oldPassword", oldPassword, "newPassword", newPassword))))
+                .andExpect(status().isOk());
+
+        MvcResult auditResult = mockMvc.perform(get("/api/system/audit-logs")
+                        .param("keyword", "修改密码")
+                        .param("size", "100")
+                        .header("Authorization", bearer(adminToken)))
+                .andExpect(status().isOk())
+                .andReturn();
+        String auditBody = readBody(auditResult).toString();
+        assertThat(auditBody).contains("******");
+        assertThat(auditBody).doesNotContain(oldPassword);
+        assertThat(auditBody).doesNotContain(newPassword);
+    }
+
+    @Test
+    void loginLockoutIsScopedToClientIpAndDoesNotBlockOtherSources() throws Exception {
+        String adminToken = loginAsAdmin();
+        String suffix = uniqueSuffix();
+        String username = "lock_ip_" + suffix;
+        String password = "LockIp@123456";
+        createUser(adminToken, username, password, SITE_ONE_ID, SITE_ONE_ID, List.of());
+
+        for (int i = 0; i < 5; i++) {
+            mockMvc.perform(withCsrf(post("/api/auth/login"))
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content(json(Map.of("username", username, "password", "Wrong@123456"))))
+                    .andExpect(status().isUnauthorized());
+        }
+        mockMvc.perform(withCsrf(post("/api/auth/login"))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json(Map.of("username", username, "password", password))))
+                .andExpect(status().isTooManyRequests());
+
+        // 来自其他来源 IP 的正常登录不受影响，避免攻击者通过错误密码锁定他人账号
+        MvcResult otherIpResult = mockMvc.perform(withCsrf(post("/api/auth/login"))
+                        .with(request -> {
+                            request.setRemoteAddr("10.0.0.99");
+                            return request;
+                        })
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json(Map.of("username", username, "password", password))))
+                .andExpect(status().isOk())
+                .andReturn();
+        assertThat(readBody(otherIpResult).path("data").path("token").asText()).isNotBlank();
+    }
+
+    @Test
+    void movingDepartmentToAnotherSiteSyncsUserSiteId() throws Exception {
+        String adminToken = loginAsAdmin();
+        String suffix = uniqueSuffix();
+
+        long targetSiteId = createOrg(adminToken, 1L, "SITE-MOVE-" + suffix, "目标站点", "SITE");
+        long deptId = createOrg(adminToken, SITE_ONE_ID, "DEPT-MOVE-" + suffix, "待迁移部门", "DEPARTMENT");
+        long nestedDeptId = createOrg(adminToken, deptId, "DEPT-NEST-" + suffix, "嵌套部门", "DEPARTMENT");
+        long userInDeptId = createUser(adminToken, "move_dept_" + suffix, "Move@123456", deptId, SITE_ONE_ID, List.of());
+        long userInNestedId = createUser(adminToken, "move_nest_" + suffix, "Move@123456", nestedDeptId, SITE_ONE_ID, List.of());
+
+        mockMvc.perform(put("/api/system/orgs/" + deptId)
+                        .header("Authorization", bearer(adminToken))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json(Map.of(
+                                "parentId", targetSiteId,
+                                "code", "DEPT-MOVE-" + suffix,
+                                "name", "待迁移部门",
+                                "orgType", "DEPARTMENT",
+                                "sortOrder", 1,
+                                "status", "ENABLED"
+                        ))))
+                .andExpect(status().isOk());
+
+        mockMvc.perform(get("/api/system/users/" + userInDeptId).header("Authorization", bearer(adminToken)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.siteId").value(targetSiteId));
+        mockMvc.perform(get("/api/system/users/" + userInNestedId).header("Authorization", bearer(adminToken)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.siteId").value(targetSiteId));
+    }
+
+    @Test
+    void deletingSiteReferencedByAuditLogSucceeds() throws Exception {
+        String adminToken = loginAsAdmin();
+        String suffix = uniqueSuffix();
+        String username = "site_del_" + suffix;
+        long siteId = createOrg(adminToken, 1L, "SITE-DEL-" + suffix, "待删除站点", "SITE");
+        long userId = createUser(adminToken, username, "Delete@123456", siteId, siteId, List.of());
+        login(username, "Delete@123456");
+
+        mockMvc.perform(delete("/api/system/users/" + userId).header("Authorization", bearer(adminToken)))
+                .andExpect(status().isOk());
+        mockMvc.perform(delete("/api/system/orgs/" + siteId).header("Authorization", bearer(adminToken)))
+                .andExpect(status().isOk());
+    }
+
+    @Test
+    void cookieSessionRequiresCsrfTokenForMutatingRequests() throws Exception {
+        MvcResult loginResult = mockMvc.perform(withCsrf(post("/api/auth/login"))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json(Map.of("username", "admin", "password", "TestAdmin@123456"))))
+                .andExpect(status().isOk())
+                .andReturn();
+        String token = readBody(loginResult).path("data").path("token").asText();
+        Cookie authCookie = new Cookie("CP_ACCESS_TOKEN", token);
+
+        // 仅携带会话 Cookie、无 CSRF 令牌的写请求应被拒绝
+        mockMvc.perform(post("/api/auth/logout").cookie(authCookie))
+                .andExpect(status().isForbidden());
+
+        MvcResult csrfResult = mockMvc.perform(get("/api/auth/csrf"))
+                .andExpect(status().isOk())
+                .andReturn();
+        JsonNode csrfData = readBody(csrfResult).path("data");
+        String csrfToken = csrfData.path("token").asText();
+        String headerName = csrfData.path("headerName").asText();
+        assertThat(csrfToken).isNotBlank();
+        assertThat(headerName).isNotBlank();
+
+        mockMvc.perform(post("/api/auth/logout")
+                        .cookie(authCookie)
+                        .cookie(new Cookie("XSRF-TOKEN", csrfToken))
+                        .header(headerName, csrfToken))
+                .andExpect(status().isOk());
+    }
+
+    @Test
+    void legacyDefaultAdminPasswordIsInvalidated() throws Exception {
+        mockMvc.perform(withCsrf(post("/api/auth/login"))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json(Map.of("username", "admin", "password", "Admin@123456"))))
+                .andExpect(status().isUnauthorized());
+    }
+
+    private long createOrg(String adminToken, long parentId, String code, String name, String orgType)
+            throws Exception {
+        MvcResult result = mockMvc.perform(post("/api/system/orgs")
+                        .header("Authorization", bearer(adminToken))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json(Map.of(
+                                "parentId", parentId,
+                                "code", code,
+                                "name", name,
+                                "orgType", orgType,
+                                "status", "ENABLED"
+                        ))))
+                .andExpect(status().isOk())
+                .andReturn();
+        return readBody(result).path("data").path("id").asLong();
     }
 
     private int adminRolePermissionCount(String adminToken) throws Exception {

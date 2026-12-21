@@ -42,12 +42,6 @@ public class SysUser extends BaseEntity {
     @Column(name = "token_version", nullable = false)
     private Long tokenVersion = 0L;
 
-    @Column(name = "failed_login_count", nullable = false)
-    private Integer failedLoginCount = 0;
-
-    @Column(name = "locked_until")
-    private Instant lockedUntil;
-
     public Long getOrgId() {
         return orgId;
     }
@@ -134,21 +128,5 @@ public class SysUser extends BaseEntity {
 
     public void setTokenVersion(Long tokenVersion) {
         this.tokenVersion = tokenVersion;
-    }
-
-    public Integer getFailedLoginCount() {
-        return failedLoginCount;
-    }
-
-    public void setFailedLoginCount(Integer failedLoginCount) {
-        this.failedLoginCount = failedLoginCount;
-    }
-
-    public Instant getLockedUntil() {
-        return lockedUntil;
-    }
-
-    public void setLockedUntil(Instant lockedUntil) {
-        this.lockedUntil = lockedUntil;
     }
 }

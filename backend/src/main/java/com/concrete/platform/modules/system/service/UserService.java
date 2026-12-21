@@ -148,7 +148,7 @@ public class UserService {
     public UserVo update(Long id, UserUpdateRequest request) {
         LoginUser current = SecurityUtils.currentUser();
         SysUser user = findUser(id);
-        assertCanAccess(current, user);
+        assertCanManageTarget(current, user);
         OrgRef org = resolveOrgAndSite(request.orgId(), request.siteId());
         assertSiteScope(current, org.siteId());
         List<Long> roleIds = request.roleIds() == null ? null : validateRoleIds(current, request.roleIds());
@@ -182,7 +182,7 @@ public class UserService {
         }
         LoginUser current = SecurityUtils.currentUser();
         SysUser user = findUser(id);
-        assertCanAccess(current, user);
+        assertCanManageTarget(current, user);
         if (Objects.equals(user.getId(), current.getId())) {
             throw BizException.badRequest("不能修改自己的启用状态");
         }
@@ -202,12 +202,10 @@ public class UserService {
     public void resetPassword(Long id, String newPassword) {
         LoginUser current = SecurityUtils.currentUser();
         SysUser user = findUser(id);
-        assertCanAccess(current, user);
+        assertCanManageTarget(current, user);
         user.setPasswordHash(passwordEncoder.encode(newPassword));
         user.setMustChangePassword(true);
         user.setTokenVersion((user.getTokenVersion() == null ? 0L : user.getTokenVersion()) + 1);
-        user.setFailedLoginCount(0);
-        user.setLockedUntil(null);
         user.setUpdatedBy(current.getId());
         userRepository.save(user);
     }
@@ -216,7 +214,7 @@ public class UserService {
     public void delete(Long id) {
         LoginUser current = SecurityUtils.currentUser();
         SysUser user = findUser(id);
-        assertCanAccess(current, user);
+        assertCanManageTarget(current, user);
         if (Objects.equals(user.getId(), current.getId())) {
             throw BizException.badRequest("不能删除当前登录用户");
         }
@@ -305,6 +303,43 @@ public class UserService {
             }
         }
         return distinct;
+    }
+
+    /**
+     * 目标账号管理边界：非管理员除站点/本人范围外，还不能操作内置管理员、拥有 ADMIN 角色的账号，
+     * 或当前权限/数据范围高于自身的账号（如重置密码、编辑、启停、删除）。
+     */
+    private void assertCanManageTarget(LoginUser current, SysUser target) {
+        assertCanAccess(current, target);
+        if (current.isAdmin()) {
+            return;
+        }
+        if (BUILT_IN_ADMIN_USERNAME.equals(target.getUsername())) {
+            throw BizException.forbidden("无权操作内置管理员账号");
+        }
+        List<RbacRepository.RoleRow> activeRoles = rbacRepository.findRolesByUserId(target.getId());
+        if (activeRoles.isEmpty()) {
+            return;
+        }
+        List<Long> activeRoleIds = activeRoles.stream().map(RbacRepository.RoleRow::id).toList();
+        for (RbacRepository.RoleRow role : activeRoles) {
+            if (LoginUser.ROLE_ADMIN.equals(role.code())) {
+                throw BizException.forbidden("无权操作管理员账号");
+            }
+            if (SystemConstants.scopeRank(role.dataScope()) > SystemConstants.scopeRank(current.getDataScope())) {
+                throw BizException.forbidden("无权操作权限高于自身的账号");
+            }
+        }
+        boolean hasBuiltInRole = roleRepository.findAllById(activeRoleIds).stream()
+                .anyMatch(role -> Boolean.TRUE.equals(role.getBuiltIn()));
+        if (hasBuiltInRole) {
+            throw BizException.forbidden("无权操作管理员账号");
+        }
+        Set<String> targetPermissions = new HashSet<>();
+        rbacRepository.findPermissionCodesByRoleIds(activeRoleIds).values().forEach(targetPermissions::addAll);
+        if (!current.getPermissions().containsAll(targetPermissions)) {
+            throw BizException.forbidden("无权操作权限高于自身的账号");
+        }
     }
 
     /**

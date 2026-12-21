@@ -56,9 +56,9 @@ CREATE DATABASE concrete_platform OWNER concrete;
 SQL
 ```
 
-表结构与初始化数据由 Flyway 在后端首次启动时自动执行（`V1__init_schema.sql`、`V2__seed_data.sql`、`V3__security_hardening.sql`），无需手工建表。
+表结构与初始化数据由 Flyway 在后端首次启动时自动执行（`V1__init_schema.sql`、`V2__seed_data.sql`、`V3__security_hardening.sql`、`V4__invalidate_legacy_admin_password.sql`、`V5__login_attempt_and_audit_site.sql`），无需手工建表。
 
-> 迁移说明：安全加固修改了 `V2__seed_data.sql`（移除硬编码管理员口令哈希）并新增 `V3__security_hardening.sql`。若本地曾执行过旧版 V2 迁移，请重建开发库（或执行 `flyway repair` 后重新初始化）；全新环境无影响。
+> 迁移说明：已应用的 `V2__seed_data.sql` 保持原始内容不变（不改写历史迁移，旧库不会因 Flyway 校验失败而无法启动）。旧库升级时自动应用 V3/V4/V5：V4 将旧版默认管理员口令哈希失效为占位符，启动初始化器随后按 `APP_ADMIN_INITIAL_PASSWORD` 重置或生成随机口令，因此旧默认口令 `Admin@123456` 升级后不再可用；已自行修改过管理员密码的库不受影响，无需执行 `flyway repair`。
 
 ### 2. 启动后端
 
@@ -69,6 +69,8 @@ cd backend
 export APP_JWT_SECRET="$(openssl rand -base64 48)"
 # 可选：指定管理员初始密码（8-64 位）；不设置时首次启动自动生成随机口令并输出到启动日志
 export APP_ADMIN_INITIAL_PASSWORD="请替换为你的初始密码"
+# 本地 HTTP 调试需关闭 Secure Cookie（应用默认 Secure=true，生产 HTTPS 必须保持 true）
+export APP_COOKIE_SECURE=false
 # 可选：默认连接 jdbc:postgresql://localhost:5432/concrete_platform（concrete / concrete_dev_pwd）
 # 可通过环境变量覆盖：DB_URL、DB_USERNAME、DB_PASSWORD
 mvn spring-boot:run
@@ -105,8 +107,9 @@ npm run dev
 | `APP_JWT_EXPIRATION_MINUTES` | `120` | 令牌有效期（分钟） |
 | `APP_ADMIN_INITIAL_PASSWORD` | 空 | 管理员初始密码（8-64 位）；为空时首次启动生成随机口令并输出到日志 |
 | `APP_ADMIN_FORCE_PASSWORD_CHANGE` | `true` | 首次登录是否强制修改密码 |
-| `APP_LOGIN_MAX_FAILURES` / `APP_LOGIN_LOCK_MINUTES` | `5` / `15` | 连续登录失败锁定阈值与锁定时长 |
-| `APP_COOKIE_SECURE` | `false` | HTTPS 部署时设为 `true`，会话 Cookie 仅经 HTTPS 传输 |
+| `APP_LOGIN_MAX_FAILURES` / `APP_LOGIN_LOCK_MINUTES` | `5` / `15` | 按「用户名 + 来源 IP」维度的连续登录失败锁定阈值与锁定时长 |
+| `APP_TRUST_PROXY` | `false` | 后端不直接对外暴露且由可信反向代理注入 `X-Forwarded-For` 时设为 `true` |
+| `APP_COOKIE_SECURE` | `true` | 会话 Cookie 默认仅经 HTTPS 传输；本地 HTTP 调试请显式设为 `false` |
 | `APP_CORS_ALLOWED_ORIGINS` | `http://localhost:5173` | 允许跨域来源，逗号分隔 |
 
 ## Docker Compose 部署
@@ -133,8 +136,10 @@ docker compose up -d --build
 | 高-01 | 用户管理可越权分配 ADMIN 等高权限角色 | 非管理员分配角色时校验：不得分配内置/ADMIN 角色，角色数据范围与权限集合不得超过操作人自身；`/roles/options` 按可分配范围过滤 |
 | 高-02 | 角色管理可自提权 | 非管理员不能管理内置角色、自己持有的角色或权限/数据范围超出自身的角色；创建/编辑角色只能授予自身拥有的权限与不超过自身的数据范围 |
 | 高-03 | 默认 JWT 密钥硬编码 | 移除所有默认密钥；`APP_JWT_SECRET` 为空、不足 32 字节或为示例占位值时启动失败；Compose 强制要求配置 |
-| 高-04 | 默认管理员口令硬编码 | 迁移脚本改为占位符，启动初始化器按 `APP_ADMIN_INITIAL_PASSWORD` 设置或自动生成随机口令；默认首次登录强制改密；新增自助改密页与接口 |
-| 高-05 | 审计日志缺站点隔离 | `sys_audit_log` 增加 `site_id` 并记录操作人站点；查询始终按租户过滤，并按数据范围（ALL/SITE/SELF）隔离 |
+| 高-04 | 默认管理员口令硬编码 | 保持 V2 原始迁移不变，新增 V4 将旧库默认口令哈希失效；启动初始化器按 `APP_ADMIN_INITIAL_PASSWORD` 设置或自动生成随机口令；默认首次登录强制改密；新增自助改密页与接口 |
+| 高-05 | 审计日志缺站点隔离 | `sys_audit_log` 增加 `site_id` 并记录操作人站点；查询始终按租户过滤，并按数据范围（ALL/SITE/SELF）隔离；移除 `site_id` 外键以允许删除历史站点 |
+| 2026-12-20 高 | 用户管理目标账号权限边界缺失 | 重置密码、编辑、启停、删除前校验目标账号：非管理员不能操作内置管理员、ADMIN 角色账号或权限/数据范围高于自身的账号 |
+| 2026-12-20 中低 | 改密审计明文、登录锁定 DoS、部门移动站点未同步、CSRF/Secure 不足 | 审计脱敏 `oldPassword`/`confirmPassword`；登录失败锁定改为「用户名 + 来源 IP」维度（`sys_login_attempt`），避免账号级 DoS；部门移动后同步子树用户 `site_id`；写请求启用双提交 CSRF 令牌（`XSRF-TOKEN` Cookie + `X-XSRF-TOKEN` 请求头），Cookie `Secure` 默认开启 |
 | 中-06 | 编辑内置 ADMIN 角色清空权限映射 | 后端忽略内置角色的 `permissionIds`，保留原有全部权限映射；前端不再提交空数组 |
 | 中-07 | 重置密码后旧 JWT 仍有效 | 用户增加 `token_version` 并写入 JWT，重置/修改密码或停用账号时递增；过滤器校验版本，旧令牌立即 401 |
 | 中-08 | 登出黑名单仅单实例内存 | 改为数据库表 `sys_revoked_token` 持久化，支持重启与多实例共享，并清理过期记录 |
@@ -148,7 +153,7 @@ docker compose up -d --build
 
 | 验证项 | 命令 | 结果 |
 | --- | --- | --- |
-| 后端编译与测试 | `cd backend && mvn -B -o test`（测试属性注入测试专用 JWT 密钥与初始密码） | **通过**：`Tests run: 25, Failures: 0, Errors: 0, Skipped: 0`，`BUILD SUCCESS` |
+| 后端编译与测试 | `cd backend && mvn -B -o test`（测试属性注入测试专用 JWT 密钥与初始密码） | **通过**：`Tests run: 32, Failures: 0, Errors: 0, Skipped: 0`，`BUILD SUCCESS` |
 | 前端类型检查与构建 | `cd frontend && npm run build` | **通过**：`vue-tsc --noEmit` 无类型错误，`vite build` 成功（仅 Element Plus 主包体积提示） |
 | Docker Compose 编排 | `docker compose up -d --build` | **未执行**：当前环境无 Docker，待运维在 Docker 环境验证 |
 
@@ -156,7 +161,7 @@ docker compose up -d --build
 - `AuthAndAuditIntegrationTest`（7）：登录/菜单/权限、错误密码 401 与审计、登出令牌失效、未登录 401、健康检查、HttpOnly Cookie 认证、参数校验中文提示。
 - `UserRoleIntegrationTest`（4）：用户 CRUD/重置密码/停用/删除与审计脱敏、站点数据隔离、角色 CRUD 与删除保护、内置管理员保护。
 - `OrgDictIntegrationTest`（4）：组织树层级、组织 CRUD 与删除保护、字典类型/字典项 CRUD 与级联删除、审计分页过滤。
-- `SecurityHardeningIntegrationTest`（8）：角色分配越权拦截、角色管理自提权拦截、内置 ADMIN 权限不被清空、孤立按钮权限校验、重置密码旧令牌失效与强制改密流程、登录失败锁定、审计日志站点隔离、组织层级与用户站点一致性。
+- `SecurityHardeningIntegrationTest`（15）：角色分配越权拦截、角色管理自提权拦截、内置 ADMIN 权限不被清空、孤立按钮权限校验、重置密码旧令牌失效与强制改密流程、登录失败锁定、审计日志站点隔离、组织层级与用户站点一致性、目标账号权限边界（防重置管理员/高权限账号密码）、改密审计脱敏、登录锁定按来源 IP 隔离防 DoS、部门跨站移动同步用户站点、历史站点可删除（审计外键已移除）、Cookie 会话 CSRF 校验、旧默认管理员口令失效。
 - `JwtServiceTest`（2）：拒绝空/过短/占位密钥；令牌包含 `token_version` 声明。
 
 ## 已实现功能（M0）
@@ -166,7 +171,8 @@ docker compose up -d --build
 - **角色与权限**：角色 CRUD、权限树勾选授权（按钮必须包含所属菜单）、数据范围（ALL/SITE/SELF）、角色管理权限边界；内置 ADMIN 角色保护；已分配用户的角色不可删除。
 - **组织与站点**：集团/站点/部门三级树形管理，层级约束、新增下级、编辑、删除保护；站点维度为多站预留。
 - **数据字典**：字典类型与字典项维护、编码/值唯一约束、启用状态过滤、按编码查询启用项接口。
-- **操作审计**：`@Audit` AOP 自动记录写操作（操作人、站点、模块、动作、路径、脱敏参数、结果、失败原因、IP、耗时），登录/登出/改密显式记录；支持分页与多条件检索，按租户与站点数据范围隔离。
+- **操作审计**：`@Audit` AOP 自动记录写操作（操作人、站点、模块、动作、路径、脱敏参数，含 `oldPassword`/`newPassword` 等敏感字段，结果、失败原因、IP、耗时），登录/登出/改密显式记录；支持分页与多条件检索，按租户与站点数据范围隔离。
+- **会话安全**：HttpOnly + SameSite=Strict + Secure（默认开启）Cookie 会话；写请求启用双提交 CSRF 校验（前端自动获取并回传 `X-XSRF-TOKEN`）；登录失败锁定按「用户名 + 来源 IP」记录，避免攻击者锁定他人账号。
 - **前端**：登录页、基础布局（侧边栏菜单 + 顶栏用户菜单/修改密码/退出登录）、首页概览、修改密码页（含首次登录强制改密提示），以及用户/角色/组织/字典/审计五个管理页面。
 
 ## 遗留清理说明
@@ -193,5 +199,5 @@ docker compose up -d --build
 
 ## Git 状态
 
-- 功能分支：`feature/m0-foundation`（由 M0 工程快照提交 `90c753a` 派生，未改动 `master`）
-- 本期 M0 工程与安全加固改动已提交至 `feature/m0-foundation`，`master` 保持原样未推送。
+- 当前分支：`feature/m0-foundation`（HEAD `47a9956`，由 M0 工程快照提交 `90c753a` 派生，未改动 `master`）
+- 2026-12-20 审查问题修复改动保留在工作区，**未提交、未推送**；远端 `feature/m0-foundation` 因本地环境缺少 GitHub 凭据尚未推送成功（`gh auth status` 未登录）。

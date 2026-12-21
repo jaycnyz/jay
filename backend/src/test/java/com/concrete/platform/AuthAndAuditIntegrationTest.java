@@ -18,9 +18,9 @@ class AuthAndAuditIntegrationTest extends AbstractIntegrationTest {
 
     @Test
     void loginSuccessAndFetchCurrentUserWithMenus() throws Exception {
-        MvcResult loginResult = mockMvc.perform(post("/api/auth/login")
+        MvcResult loginResult = mockMvc.perform(withCsrf(post("/api/auth/login"))
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content(json(Map.of("username", "admin", "password", "Admin@123456"))))
+                        .content(json(Map.of("username", "admin", "password", "TestAdmin@123456"))))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.code").value(0))
                 .andExpect(jsonPath("$.data.token").isNotEmpty())
@@ -39,7 +39,7 @@ class AuthAndAuditIntegrationTest extends AbstractIntegrationTest {
     @Test
     void loginWithWrongPasswordReturns401AndIsAudited() throws Exception {
         String username = "nobody-" + uniqueSuffix();
-        mockMvc.perform(post("/api/auth/login")
+        mockMvc.perform(withCsrf(post("/api/auth/login"))
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(json(Map.of("username", username, "password", "WrongPass123"))))
                 .andExpect(status().isUnauthorized())
@@ -85,9 +85,9 @@ class AuthAndAuditIntegrationTest extends AbstractIntegrationTest {
 
     @Test
     void loginSetsHttpOnlyCookieAndCookieCanAuthenticate() throws Exception {
-        MvcResult loginResult = mockMvc.perform(post("/api/auth/login")
+        MvcResult loginResult = mockMvc.perform(withCsrf(post("/api/auth/login"))
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content(json(Map.of("username", "admin", "password", "Admin@123456"))))
+                        .content(json(Map.of("username", "admin", "password", "TestAdmin@123456"))))
                 .andExpect(status().isOk())
                 .andReturn();
         String setCookie = loginResult.getResponse().getHeader("Set-Cookie");
@@ -95,6 +95,7 @@ class AuthAndAuditIntegrationTest extends AbstractIntegrationTest {
         assertThat(setCookie).contains("CP_ACCESS_TOKEN=");
         assertThat(setCookie).contains("HttpOnly");
         assertThat(setCookie).contains("SameSite=Strict");
+        assertThat(setCookie).contains("Secure");
         String token = readBody(loginResult).path("data").path("token").asText();
 
         mockMvc.perform(get("/api/auth/me").cookie(new Cookie("CP_ACCESS_TOKEN", token)))
@@ -104,7 +105,7 @@ class AuthAndAuditIntegrationTest extends AbstractIntegrationTest {
 
     @Test
     void validationErrorReturnsChineseMessage() throws Exception {
-        MvcResult result = mockMvc.perform(post("/api/auth/login")
+        MvcResult result = mockMvc.perform(withCsrf(post("/api/auth/login"))
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(json(Map.of("username", "", "password", ""))))
                 .andExpect(status().isBadRequest())

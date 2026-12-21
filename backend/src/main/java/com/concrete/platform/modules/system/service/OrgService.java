@@ -166,7 +166,38 @@ public class OrgService {
         org.setRemark(trimToNull(request.remark()));
         org.setUpdatedBy(current.getId());
         orgRepository.save(org);
+        syncSubtreeUserSiteId(org, current.getId());
         return toNode(org);
+    }
+
+    /**
+     * 部门移动到其他站点后，同步该部门及其下级组织内用户的 site_id，避免用户站点归属与组织树不一致。
+     */
+    private void syncSubtreeUserSiteId(SysOrg org, Long operatorId) {
+        if (SystemConstants.ORG_TYPE_SITE.equals(org.getOrgType())
+                || SystemConstants.ORG_TYPE_GROUP.equals(org.getOrgType())) {
+            return;
+        }
+        List<SysOrg> all = orgRepository.findByTenantIdOrderBySortOrderAscIdAsc(org.getTenantId());
+        Map<Long, SysOrg> orgMap = new HashMap<>();
+        all.forEach(item -> orgMap.put(item.getId(), item));
+        SysOrg current = orgMap.getOrDefault(org.getId(), org);
+        Set<Long> visited = new HashSet<>();
+        Long siteId = null;
+        while (current != null && visited.add(current.getId())) {
+            if (SystemConstants.ORG_TYPE_SITE.equals(current.getOrgType())) {
+                siteId = current.getId();
+                break;
+            }
+            current = current.getParentId() == null ? null : orgMap.get(current.getParentId());
+        }
+        if (siteId == null) {
+            return;
+        }
+        Set<Long> subtreeIds = collectSubtreeIds(all, org.getId());
+        if (!subtreeIds.isEmpty()) {
+            userRepository.updateSiteIdByOrgIds(subtreeIds, siteId, operatorId);
+        }
     }
 
     @Transactional

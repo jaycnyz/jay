@@ -68,24 +68,24 @@ public class AuthService {
         long tenantId = appProperties.getTenant().getDefaultId();
         String username = request.username().trim();
         SysUser user = userRepository.findByTenantIdAndUsername(tenantId, username).orElse(null);
-        String ip = clientIp(httpRequest);
+        String ip = resolveClientIp(httpRequest);
         Long siteId = user == null ? null : user.getSiteId();
 
-        if (user != null && user.getLockedUntil() != null && user.getLockedUntil().isAfter(Instant.now())) {
+        if (user != null && loginAttemptService.isLocked(username, ip)) {
             auditLogService.record(new AuditLogService.AuditEntry(
                     tenantId, user.getId(), username, "认证", "登录",
-                    "账号已锁定", "/api/auth/login", "POST", null,
-                    SystemConstants.RESULT_FAIL, "账号已锁定", ip, null, siteId));
+                    "登录失败次数过多，当前来源已临时锁定", "/api/auth/login", "POST", null,
+                    SystemConstants.RESULT_FAIL, "登录已临时锁定", ip, null, siteId));
             throw BizException.tooManyRequests("登录失败次数过多，请稍后再试");
         }
         if (user == null || !passwordEncoder.matches(request.password(), user.getPasswordHash())) {
             boolean lockedNow = false;
             if (user != null) {
-                lockedNow = loginAttemptService.registerFailure(user.getId(),
+                lockedNow = loginAttemptService.registerFailure(username, ip,
                         appProperties.getSecurity().getMaxLoginFailures(),
                         appProperties.getSecurity().getLockMinutes());
             }
-            String description = lockedNow ? "连续登录失败，账号已锁定" : "用户名或密码错误";
+            String description = lockedNow ? "连续登录失败，当前来源已临时锁定" : "用户名或密码错误";
             auditLogService.record(new AuditLogService.AuditEntry(
                     tenantId, user == null ? null : user.getId(), username, "认证", "登录",
                     description, "/api/auth/login", "POST", null,
@@ -100,9 +100,8 @@ public class AuthService {
             throw BizException.forbidden("账号已停用");
         }
         user.setLastLoginAt(Instant.now());
-        user.setFailedLoginCount(0);
-        user.setLockedUntil(null);
         userRepository.save(user);
+        loginAttemptService.clear(username, ip);
 
         LoginUser loginUser = userAuthService.loadById(user.getId());
         JwtService.TokenInfo tokenInfo = jwtService.generate(loginUser);
@@ -177,10 +176,15 @@ public class AuthService {
                 user.getId(), user.getUsername(), user.getRealName(), false);
     }
 
-    private String clientIp(HttpServletRequest request) {
-        String forwarded = request.getHeader("X-Forwarded-For");
-        if (StringUtils.hasText(forwarded)) {
-            return forwarded.split(",")[0].trim();
+    /**
+     * 解析客户端 IP：默认使用 TCP 对端地址（不可伪造）；仅当配置 trust-proxy=true 时采用反向代理传入的 X-Forwarded-For。
+     */
+    private String resolveClientIp(HttpServletRequest request) {
+        if (appProperties.getSecurity().isTrustProxy()) {
+            String forwarded = request.getHeader("X-Forwarded-For");
+            if (StringUtils.hasText(forwarded)) {
+                return forwarded.split(",")[0].trim();
+            }
         }
         return request.getRemoteAddr();
     }

@@ -38,7 +38,8 @@ import java.util.Set;
 public class AuditAspect {
 
     private static final Logger log = LoggerFactory.getLogger(AuditAspect.class);
-    private static final Set<String> SENSITIVE_FIELDS = Set.of("password", "newpassword", "passwordhash", "token");
+    private static final Set<String> SENSITIVE_FIELDS = Set.of(
+            "password", "oldpassword", "newpassword", "confirmpassword", "passwordhash", "token");
 
     private final AuditLogService auditLogService;
     private final ObjectMapper objectMapper;

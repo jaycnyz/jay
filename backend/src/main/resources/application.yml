@@ -41,9 +41,11 @@ app:
   security:
     max-login-failures: ${APP_LOGIN_MAX_FAILURES:5}
     lock-minutes: ${APP_LOGIN_LOCK_MINUTES:15}
+    # 仅在后端不直接对外暴露、由可信反向代理注入 X-Forwarded-For 时设为 true
+    trust-proxy: ${APP_TRUST_PROXY:false}
   cookie:
-    # 生产环境通过 HTTPS 访问时应设置为 true
-    secure: ${APP_COOKIE_SECURE:false}
+    # 默认开启 Secure；本地 HTTP 调试请显式设置 APP_COOKIE_SECURE=false
+    secure: ${APP_COOKIE_SECURE:true}
   cors:
     allowed-origins: ${APP_CORS_ALLOWED_ORIGINS:http://localhost:5173}
   tenant:

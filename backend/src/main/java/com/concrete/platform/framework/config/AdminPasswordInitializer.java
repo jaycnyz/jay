@@ -66,8 +66,6 @@ public class AdminPasswordInitializer implements ApplicationRunner {
         boolean forceChange = generated || appProperties.getAdmin().isForcePasswordChange();
         admin.setPasswordHash(passwordEncoder.encode(password));
         admin.setMustChangePassword(forceChange);
-        admin.setFailedLoginCount(0);
-        admin.setLockedUntil(null);
         userRepository.save(admin);
         if (generated) {
             log.warn("未配置 APP_ADMIN_INITIAL_PASSWORD，已为 admin 生成随机初始密码：{}（首次登录后必须修改）", password);
