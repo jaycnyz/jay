@@ -1,6 +1,6 @@
 # 混凝土智力工厂平台
 
-面向预拌混凝土搅拌站的生产经营一体化平台。本期交付**工程基座 + M0 基础平台最小闭环**（登录/登出、修改密码、用户管理、角色与权限、站点/组织、数据字典、操作审计日志），并预留多站与多租户数据结构；M1-M11 业务模块不在本期范围。
+面向预拌混凝土搅拌站的生产经营一体化平台。已交付**工程基座 + M0 基础平台**（登录/登出、修改密码、用户管理、角色与权限、站点/组织、数据字典、操作审计日志）以及 **M1 客户与合同订单 P0 范围**（客户与工地档案、合同与价格版本/调价、要货订单与变更留痕、回款登记、订单执行看板），并预留多站与多租户数据结构；M2-M11 业务模块尚未实现。
 
 - 技术方案：[docs/技术方案-v0.1.md](docs/技术方案-v0.1.md)
 - 需求依据（只读）：《产品需求框架 v0.4》《待确认问题跟踪表 v0.4》《评审决策清单 Q-02/04/05/06 v0.3》
@@ -56,7 +56,7 @@ CREATE DATABASE concrete_platform OWNER concrete;
 SQL
 ```
 
-表结构与初始化数据由 Flyway 在后端首次启动时自动执行（`V1__init_schema.sql`、`V2__seed_data.sql`、`V3__security_hardening.sql`、`V4__invalidate_legacy_admin_password.sql`、`V5__login_attempt_and_audit_site.sql`），无需手工建表。
+表结构与初始化数据由 Flyway 在后端首次启动时自动执行（`V1__init_schema.sql`、`V2__seed_data.sql`、`V3__security_hardening.sql`、`V4__invalidate_legacy_admin_password.sql`、`V5__login_attempt_and_audit_site.sql`、`V6__m1_customer_contract_order.sql`），无需手工建表。已应用的 V1-V5 迁移保持不变，M1 表结构与菜单权限全部通过新增 V6 迁移完成。
 
 > 迁移说明：已应用的 `V2__seed_data.sql` 保持原始内容不变（不改写历史迁移，旧库不会因 Flyway 校验失败而无法启动）。旧库升级时自动应用 V3/V4/V5：V4 将旧版默认管理员口令哈希失效为占位符，启动初始化器随后按 `APP_ADMIN_INITIAL_PASSWORD` 重置或生成随机口令，因此旧默认口令 `Admin@123456` 升级后不再可用；已自行修改过管理员密码的库不受影响，无需执行 `flyway repair`。
 
@@ -153,7 +153,7 @@ docker compose up -d --build
 
 | 验证项 | 命令 | 结果 |
 | --- | --- | --- |
-| 后端编译与测试 | `cd backend && mvn -B -o test`（测试属性注入测试专用 JWT 密钥与初始密码） | **通过**：`Tests run: 32, Failures: 0, Errors: 0, Skipped: 0`，`BUILD SUCCESS` |
+| 后端编译与测试 | `cd backend && mvn -B -o test`（测试属性注入测试专用 JWT 密钥与初始密码） | **通过**：`Tests run: 38, Failures: 0, Errors: 0, Skipped: 0`，`BUILD SUCCESS` |
 | 前端类型检查与构建 | `cd frontend && npm run build` | **通过**：`vue-tsc --noEmit` 无类型错误，`vite build` 成功（仅 Element Plus 主包体积提示） |
 | Docker Compose 编排 | `docker compose up -d --build` | **未执行**：当前环境无 Docker，待运维在 Docker 环境验证 |
 
@@ -162,6 +162,7 @@ docker compose up -d --build
 - `UserRoleIntegrationTest`（4）：用户 CRUD/重置密码/停用/删除与审计脱敏、站点数据隔离、角色 CRUD 与删除保护、内置管理员保护。
 - `OrgDictIntegrationTest`（4）：组织树层级、组织 CRUD 与删除保护、字典类型/字典项 CRUD 与级联删除、审计分页过滤。
 - `SecurityHardeningIntegrationTest`（15）：角色分配越权拦截、角色管理自提权拦截、内置 ADMIN 权限不被清空、孤立按钮权限校验、重置密码旧令牌失效与强制改密流程、登录失败锁定、审计日志站点隔离、组织层级与用户站点一致性、目标账号权限边界（防重置管理员/高权限账号密码）、改密审计脱敏、登录锁定按来源 IP 隔离防 DoS、部门跨站移动同步用户站点、历史站点可删除（审计外键已移除）、Cookie 会话 CSRF 校验、旧默认管理员口令失效。
+- `M1IntegrationTest`（6）：客户与工地档案 CRUD；合同初始价格版本/生效/调价合并规则/版本追溯/失效与审计；订单全生命周期与改量/改时间/取消/作废留痕（操作人、时间、前后值）及审计；订单看板按状态/工地/日期汇总；回款登记与客户合同归属校验；M1 权限校验与站点/SELF 数据范围隔离。
 - `JwtServiceTest`（2）：拒绝空/过短/占位密钥；令牌包含 `token_version` 声明。
 
 ## 已实现功能（M0）
@@ -174,6 +175,16 @@ docker compose up -d --build
 - **操作审计**：`@Audit` AOP 自动记录写操作（操作人、站点、模块、动作、路径、脱敏参数，含 `oldPassword`/`newPassword` 等敏感字段，结果、失败原因、IP、耗时），登录/登出/改密显式记录；支持分页与多条件检索，按租户与站点数据范围隔离。
 - **会话安全**：HttpOnly + SameSite=Strict + Secure（默认开启）Cookie 会话；写请求启用双提交 CSRF 校验（前端自动获取并回传 `X-XSRF-TOKEN`）；登录失败锁定按「用户名 + 来源 IP」记录，避免攻击者锁定他人账号。
 - **前端**：登录页、基础布局（侧边栏菜单 + 顶栏用户菜单/修改密码/退出登录）、首页概览、修改密码页（含首次登录强制改密提示），以及用户/角色/组织/字典/审计五个管理页面。
+
+## M1 客户与合同订单（P0）
+
+- **客户与工地档案**：客户信息（编码、名称、联系人、电话、结算方式、状态）、工地档案（客户、地址、联系人、电话、浇筑条件、状态）；`biz_customer_account_binding` 预留客户账号与客户/工地绑定关系（M11 客户只读与签收使用，本轮不开放接口）。
+- **合同与价格版本**：合同方量、结算方式、起止日期、状态（草稿/生效/失效）；初始价格版本按强度等级维护单价；调价单生成新版本并保留历史版本与生效区间，未调整的强度等级自动沿用上一版本；合同生效/失效与调价均进入审计。
+- **要货订单**：客户、工地、可选生效合同、强度等级、方量、浇筑时间、坍落度、泵送方式、特殊要求；支持确认/开始/完成/取消/作废与改量/改时间变更，`biz_order_change_log` 记录操作人、时间、字段前后值与原因；变更与作废均进入审计。
+- **回款登记**：按客户/合同登记回款金额、日期、方式、凭证号与备注，仅做记录，不做结算/成本计算。
+- **订单执行看板**：按浇筑时间范围汇总订单总数、方量，以及按状态、工地、日期的订单数与方量。
+- **权限与数据范围**：新增 M1 菜单与按钮权限（`m1:customer:*`、`m1:site:*`、`m1:contract:*`、`m1:order:*`、`m1:payment:*`、`m1:dashboard:view`）；沿用 `ALL/SITE/SELF` 数据范围，客户/工地/合同/订单/回款按站点与创建人隔离。
+- **未实现边界**：Q-08 结算规则、Q-09 成本口径未拍板，不做结算单、对账与成本计算；Q-11 强度等级编码未确认，强度等级按文本录入；客户账号只读与签收属 M11；M2 排产、M7 发货/签收、M8 报表等不在本轮范围；订单不校验合同剩余方量/价格匹配，不自动生成发货单或结算单。
 
 ## 遗留清理说明
 
@@ -199,5 +210,5 @@ docker compose up -d --build
 
 ## Git 状态
 
-- 当前分支：`feature/m0-foundation`（HEAD `47a9956`，由 M0 工程快照提交 `90c753a` 派生，未改动 `master`）
-- 2026-12-20 审查问题修复改动保留在工作区，**未提交、未推送**；远端 `feature/m0-foundation` 因本地环境缺少 GitHub 凭据尚未推送成功（`gh auth status` 未登录）。
+- 当前分支：`feature/m0-foundation`，HEAD `3bcb9e7`（已包含 M0 工程、V2-V5 迁移与 2026-12-20 安全修复本地提交）
+- M1 客户与合同订单改动（V6 迁移、M1 后端/前端/测试/文档）保留在工作区，**未提交、未推送**；`master` 未改动。

@@ -55,6 +55,36 @@ const routes: RouteRecordRaw[] = [
         name: 'SystemAuditLogs',
         component: () => import('@/views/system/audit/index.vue'),
         meta: { title: '审计日志', permission: 'system:audit:list' }
+      },
+      {
+        path: 'm1/customers',
+        name: 'M1Customers',
+        component: () => import('@/views/m1/customer/index.vue'),
+        meta: { title: '客户与工地', permission: 'm1:customer:list' }
+      },
+      {
+        path: 'm1/contracts',
+        name: 'M1Contracts',
+        component: () => import('@/views/m1/contract/index.vue'),
+        meta: { title: '合同与价格', permission: 'm1:contract:list' }
+      },
+      {
+        path: 'm1/orders',
+        name: 'M1Orders',
+        component: () => import('@/views/m1/order/index.vue'),
+        meta: { title: '要货订单', permission: 'm1:order:list' }
+      },
+      {
+        path: 'm1/payments',
+        name: 'M1Payments',
+        component: () => import('@/views/m1/payment/index.vue'),
+        meta: { title: '回款登记', permission: 'm1:payment:list' }
+      },
+      {
+        path: 'm1/dashboard',
+        name: 'M1Dashboard',
+        component: () => import('@/views/m1/dashboard/index.vue'),
+        meta: { title: '订单看板', permission: 'm1:dashboard:view' }
       }
     ]
   },
