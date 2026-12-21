@@ -1,0 +1,169 @@
+name: CI
+
+# 触发方式：
+#   1. 所有指向 master 的 Pull Request：完整执行后端测试、前端类型检查与构建、镜像与 Compose 校验。
+#   2. 被 release.yml 通过 workflow_call 复用（push master / push tag v* / 手动发布）。
+# 说明：master 目前仍是 2018 年的旧示例工程（src/hiberinate），M0 平台代码在 feature/m0-foundation；
+# 各 job 会先检查目录是否存在，不存在时跳过并输出 notice，待 M0 合入 master 后自动生效。
+on:
+  pull_request:
+    branches: [master]
+  workflow_call:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  backend:
+    name: backend（Maven 测试与打包）
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+
+      - name: 检查后端工程是否存在
+        id: guard
+        shell: bash
+        run: |
+          if [ -f backend/pom.xml ]; then
+            echo "present=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "present=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::当前提交不包含 backend/pom.xml（master 仍为旧示例工程），跳过后端构建与测试"
+          fi
+
+      - name: 配置 JDK 17 与 Maven 依赖缓存
+        if: steps.guard.outputs.present == 'true'
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: maven
+          cache-dependency-path: backend/pom.xml
+
+      - name: 编译、运行测试并打包（mvn verify）
+        if: steps.guard.outputs.present == 'true'
+        working-directory: backend
+        run: mvn -B -ntp verify
+
+      - name: 上传测试报告（仅失败时）
+        if: failure() && steps.guard.outputs.present == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: backend-surefire-reports
+          path: backend/target/surefire-reports/
+          retention-days: 7
+          if-no-files-found: ignore
+
+      - name: 上传后端可执行 Jar
+        if: steps.guard.outputs.present == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: backend-jar
+          path: backend/target/*.jar
+          retention-days: 7
+          if-no-files-found: error
+
+  frontend:
+    name: frontend（TypeScript 类型检查与 Vite 构建）
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+
+      - name: 检查前端工程是否存在
+        id: guard
+        shell: bash
+        run: |
+          if [ -f frontend/package-lock.json ]; then
+            echo "present=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "present=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::当前提交不包含 frontend/package-lock.json（master 仍为旧示例工程），跳过了前端构建"
+          fi
+
+      - name: 配置 Node.js 22 与 npm 依赖缓存
+        if: steps.guard.outputs.present == 'true'
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: 安装依赖、类型检查并构建（npm ci && npm run build）
+        if: steps.guard.outputs.present == 'true'
+        working-directory: frontend
+        # package.json 的 build 脚本为 "vue-tsc --noEmit -p tsconfig.json && vite build"，
+        # 同时承担静态类型检查与生产构建；当前工程未配置 ESLint，后续补充后可在此追加 lint。
+        run: |
+          npm ci
+          npm run build
+
+      - name: 上传前端静态产物
+        if: steps.guard.outputs.present == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: frontend-dist
+          path: frontend/dist/
+          retention-days: 7
+          if-no-files-found: error
+
+  docker:
+    name: docker（镜像构建验证与 Compose 配置校验）
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    needs: [backend, frontend]
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+
+      - name: 检查镜像构建文件是否存在
+        id: guard
+        shell: bash
+        run: |
+          if [ -f backend/Dockerfile ] && [ -f frontend/Dockerfile ]; then
+            echo "present=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "present=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::当前提交不包含 backend/Dockerfile 与 frontend/Dockerfile，跳过镜像构建验证"
+          fi
+
+      - name: 配置 Docker Buildx
+        if: steps.guard.outputs.present == 'true'
+        uses: docker/setup-buildx-action@v3
+
+      - name: 构建后端镜像（仅验证，不推送）
+        if: steps.guard.outputs.present == 'true'
+        uses: docker/build-push-action@v6
+        with:
+          context: backend
+          file: backend/Dockerfile
+          push: false
+          tags: concrete-backend:ci-check
+          cache-from: type=gha,scope=backend
+          cache-to: type=gha,mode=max,scope=backend
+
+      - name: 构建前端镜像（仅验证，不推送）
+        if: steps.guard.outputs.present == 'true'
+        uses: docker/build-push-action@v6
+        with:
+          context: frontend
+          file: frontend/Dockerfile
+          push: false
+          tags: concrete-frontend:ci-check
+          cache-from: type=gha,scope=frontend
+          cache-to: type=gha,mode=max,scope=frontend
+
+      - name: 校验部署用 Compose 文件语法
+        shell: bash
+        env:
+          IMAGE_TAG: ci-check
+          DB_PASSWORD: ci-check-password
+          APP_JWT_SECRET: ci-check-secret-0123456789abcdef0123456789
+        run: docker compose -f deploy/docker-compose.deploy.yml config --quiet
