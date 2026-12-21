@@ -1,0 +1,290 @@
+name: Release & Deploy
+
+# 触发与流转：
+#   push master      -> CI -> 构建并推送镜像（GHCR，标签 sha-<短hash>）-> 自动部署 staging
+#   push tag v*      -> CI -> 构建并推送镜像（标签 v* 与 sha-<短hash>）-> 人工确认（production 环境）-> 部署 production
+#   workflow_dispatch -> 手动部署指定环境（production 仍需人工确认）或手动回滚到指定/上一版本标签
+#
+# 生产人工确认通过 GitHub Environments 的 Required reviewers 实现，
+# 需在仓库 Settings -> Environments 中为 production 配置审批人（详见 docs/cicd.md）。
+on:
+  push:
+    branches: [master]
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: 目标环境
+        type: choice
+        options:
+          - staging
+          - production
+        default: staging
+      action:
+        description: 操作类型（deploy 构建并部署当前提交；rollback 回滚到历史镜像）
+        type: choice
+        options:
+          - deploy
+          - rollback
+        default: deploy
+      image_tag:
+        description: 镜像标签（deploy 留空则使用 sha-<短hash>；rollback 留空则回滚到目标主机记录的上一版本）
+        required: false
+        type: string
+        default: ''
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  # ---------------------------------------------------------------------------
+  # 阶段 1：复用 CI（测试、类型检查、构建、镜像与 Compose 校验）；回滚时跳过
+  # ---------------------------------------------------------------------------
+  ci:
+    name: CI 校验
+    if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.action == 'rollback') }}
+    uses: ./.github/workflows/ci.yml
+
+  # ---------------------------------------------------------------------------
+  # 阶段 2：计算镜像标签与目标环境
+  # ---------------------------------------------------------------------------
+  meta:
+    name: 计算发布元数据
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      image_tag: ${{ steps.meta.outputs.image_tag }}
+      environment: ${{ steps.meta.outputs.environment }}
+      platform_present: ${{ steps.meta.outputs.platform_present }}
+      backend_tags: ${{ steps.meta.outputs.backend_tags }}
+      frontend_tags: ${{ steps.meta.outputs.frontend_tags }}
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+
+      - name: 生成镜像标签
+        id: meta
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_ENV: ${{ inputs.environment }}
+          INPUT_ACTION: ${{ inputs.action }}
+          INPUT_TAG: ${{ inputs.image_tag }}
+        run: |
+          set -euo pipefail
+          SHORT_SHA="$(git rev-parse --short=7 HEAD)"
+          SHA_TAG="sha-${SHORT_SHA}"
+
+          if [ -f backend/pom.xml ] && [ -f frontend/Dockerfile ] && [ -f backend/Dockerfile ]; then
+            PLATFORM_PRESENT="true"
+          else
+            PLATFORM_PRESENT="false"
+            echo "::notice::当前提交不包含 M0 平台代码（backend/frontend），发布任务将跳过"
+          fi
+
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            ENV_NAME="$INPUT_ENV"
+            if [ "$INPUT_ACTION" = "rollback" ]; then
+              TAG="$INPUT_TAG"
+            else
+              TAG="${INPUT_TAG:-$SHA_TAG}"
+            fi
+          elif [ "$REF_TYPE" = "tag" ]; then
+            ENV_NAME="production"
+            TAG="$REF_NAME"
+          else
+            ENV_NAME="staging"
+            TAG="$SHA_TAG"
+          fi
+
+          REPO_LC="$(printf '%s' "$GITHUB_REPOSITORY" | tr '[:upper:]' '[:lower:]')"
+          BACKEND_IMAGE="ghcr.io/${REPO_LC}-backend"
+          FRONTEND_IMAGE="ghcr.io/${REPO_LC}-frontend"
+          if [ -z "$TAG" ] || [ "$TAG" = "$SHA_TAG" ]; then
+            BACKEND_TAGS="${BACKEND_IMAGE}:${SHA_TAG}"
+            FRONTEND_TAGS="${FRONTEND_IMAGE}:${SHA_TAG}"
+          else
+            BACKEND_TAGS="${BACKEND_IMAGE}:${TAG}"$'\n'"${BACKEND_IMAGE}:${SHA_TAG}"
+            FRONTEND_TAGS="${FRONTEND_IMAGE}:${TAG}"$'\n'"${FRONTEND_IMAGE}:${SHA_TAG}"
+          fi
+
+          {
+            echo "image_tag=${TAG}"
+            echo "environment=${ENV_NAME}"
+            echo "platform_present=${PLATFORM_PRESENT}"
+            echo "backend_tags<<EOF"
+            echo "${BACKEND_TAGS}"
+            echo "EOF"
+            echo "frontend_tags<<EOF"
+            echo "${FRONTEND_TAGS}"
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
+
+          {
+            echo "### 发布元数据"
+            echo "- 事件：\`${EVENT_NAME}\` / \`${REF_TYPE}\` / \`${REF_NAME}\`"
+            echo "- 目标环境：\`${ENV_NAME}\`"
+            echo "- 镜像标签：\`${TAG:-（由主机记录决定）}\`"
+            echo "- 平台代码存在：\`${PLATFORM_PRESENT}\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  # ---------------------------------------------------------------------------
+  # 阶段 3：构建并推送镜像到 GHCR（回滚时跳过）
+  # ---------------------------------------------------------------------------
+  build-and-push:
+    name: 构建并推送镜像（GHCR）
+    needs: [meta, ci]
+    if: |
+      !(github.event_name == 'workflow_dispatch' && inputs.action == 'rollback')
+      && needs.meta.outputs.platform_present == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+
+      - name: 配置 Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: 登录 GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: 构建并推送后端镜像
+        uses: docker/build-push-action@v6
+        with:
+          context: backend
+          file: backend/Dockerfile
+          push: true
+          tags: ${{ needs.meta.outputs.backend_tags }}
+          cache-from: type=gha,scope=backend
+          cache-to: type=gha,mode=max,scope=backend
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+
+      - name: 构建并推送前端镜像
+        uses: docker/build-push-action@v6
+        with:
+          context: frontend
+          file: frontend/Dockerfile
+          push: true
+          tags: ${{ needs.meta.outputs.frontend_tags }}
+          cache-from: type=gha,scope=frontend
+          cache-to: type=gha,mode=max,scope=frontend
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+
+  # ---------------------------------------------------------------------------
+  # 阶段 4a：部署 staging（push master 自动触发；也可手动 deploy staging）
+  # ---------------------------------------------------------------------------
+  deploy-staging:
+    name: 部署 staging
+    needs: [meta, build-and-push]
+    if: |
+      always()
+      && needs.meta.outputs.platform_present == 'true'
+      && needs.build-and-push.result == 'success'
+      && (
+        (github.event_name == 'push' && github.ref == 'refs/heads/master')
+        || (github.event_name == 'workflow_dispatch' && inputs.environment == 'staging' && inputs.action == 'deploy')
+      )
+    environment:
+      name: staging
+      url: ${{ vars.STAGING_URL }}
+    concurrency:
+      group: deploy-staging
+      cancel-in-progress: false
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+
+      - name: 通过 SSH 部署并做健康检查（失败自动回滚）
+        uses: ./.github/actions/deploy
+        with:
+          host: ${{ secrets.DEPLOY_HOST }}
+          user: ${{ secrets.DEPLOY_USER }}
+          port: ${{ secrets.DEPLOY_PORT || '22' }}
+          ssh_key: ${{ secrets.DEPLOY_SSH_KEY }}
+          known_hosts: ${{ secrets.DEPLOY_SSH_KNOWN_HOSTS }}
+          remote_dir: ${{ vars.DEPLOY_PATH || '/opt/concrete-platform' }}
+          action: deploy
+          image_tag: ${{ needs.meta.outputs.image_tag }}
+
+  # ---------------------------------------------------------------------------
+  # 阶段 4b：部署 production（push tag v* 或手动 deploy；需 production 环境人工审批）
+  # ---------------------------------------------------------------------------
+  deploy-production:
+    name: 部署 production（需审批）
+    needs: [meta, build-and-push]
+    if: |
+      always()
+      && needs.meta.outputs.platform_present == 'true'
+      && needs.build-and-push.result == 'success'
+      && (
+        (github.event_name == 'push' && github.ref_type == 'tag' && startsWith(github.ref_name, 'v'))
+        || (github.event_name == 'workflow_dispatch' && inputs.environment == 'production' && inputs.action == 'deploy')
+      )
+    environment:
+      name: production
+      url: ${{ vars.PRODUCTION_URL }}
+    concurrency:
+      group: deploy-production
+      cancel-in-progress: false
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+
+      - name: 通过 SSH 部署并做健康检查（失败自动回滚）
+        uses: ./.github/actions/deploy
+        with:
+          host: ${{ secrets.DEPLOY_HOST }}
+          user: ${{ secrets.DEPLOY_USER }}
+          port: ${{ secrets.DEPLOY_PORT || '22' }}
+          ssh_key: ${{ secrets.DEPLOY_SSH_KEY }}
+          known_hosts: ${{ secrets.DEPLOY_SSH_KNOWN_HOSTS }}
+          remote_dir: ${{ vars.DEPLOY_PATH || '/opt/concrete-platform' }}
+          action: deploy
+          image_tag: ${{ needs.meta.outputs.image_tag }}
+
+  # ---------------------------------------------------------------------------
+  # 阶段 5：手动回滚（workflow_dispatch，action=rollback；production 需审批）
+  # ---------------------------------------------------------------------------
+  rollback:
+    name: 回滚（手动触发）
+    needs: [meta]
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.action == 'rollback' }}
+    environment:
+      name: ${{ inputs.environment }}
+      url: ${{ inputs.environment == 'production' && vars.PRODUCTION_URL || vars.STAGING_URL }}
+    concurrency:
+      group: deploy-${{ inputs.environment }}
+      cancel-in-progress: false
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+
+      - name: 回滚到上一版本或指定标签
+        uses: ./.github/actions/deploy
+        with:
+          host: ${{ secrets.DEPLOY_HOST }}
+          user: ${{ secrets.DEPLOY_USER }}
+          port: ${{ secrets.DEPLOY_PORT || '22' }}
+          ssh_key: ${{ secrets.DEPLOY_SSH_KEY }}
+          known_hosts: ${{ secrets.DEPLOY_SSH_KNOWN_HOSTS }}
+          remote_dir: ${{ vars.DEPLOY_PATH || '/opt/concrete-platform' }}
+          action: rollback
+          image_tag: ${{ inputs.image_tag }}

@@ -1,0 +1,86 @@
+name: Deploy over SSH
+description: >-
+  通过 SSH 将 deploy/docker-compose.deploy.yml 与 deploy/remote-deploy.sh 上传到目标主机，
+  在主机上执行镜像拉取、部署、健康检查与失败自动回滚。
+
+inputs:
+  host:
+    description: 目标主机地址（环境级 Secret：DEPLOY_HOST）
+    required: true
+  user:
+    description: SSH 登录用户（环境级 Secret：DEPLOY_USER）
+    required: true
+  port:
+    description: SSH 端口（环境级 Secret：DEPLOY_PORT，默认 22）
+    required: false
+    default: '22'
+  ssh_key:
+    description: SSH 私钥（环境级 Secret：DEPLOY_SSH_KEY）
+    required: true
+  known_hosts:
+    description: 目标主机 known_hosts 内容（环境级 Secret：DEPLOY_SSH_KNOWN_HOSTS）
+    required: true
+  remote_dir:
+    description: 目标主机部署目录（环境变量 DEPLOY_PATH，默认 /opt/concrete-platform）
+    required: false
+    default: /opt/concrete-platform
+  action:
+    description: deploy 或 rollback
+    required: false
+    default: deploy
+  image_tag:
+    description: 镜像标签；rollback 时留空表示回滚到主机记录的上一版本
+    required: false
+    default: ''
+
+runs:
+  using: composite
+  steps:
+    - name: 准备 SSH 密钥与主机指纹
+      shell: bash
+      env:
+        SSH_KEY: ${{ inputs.ssh_key }}
+        KNOWN_HOSTS: ${{ inputs.known_hosts }}
+      run: |
+        set -euo pipefail
+        if [ -z "$SSH_KEY" ]; then
+          echo "::error::缺少 DEPLOY_SSH_KEY（请在目标 GitHub Environment 中配置）"
+          exit 1
+        fi
+        if [ -z "$KNOWN_HOSTS" ]; then
+          echo "::error::缺少 DEPLOY_SSH_KNOWN_HOSTS（请在目标 GitHub Environment 中配置）"
+          exit 1
+        fi
+        mkdir -p ~/.ssh
+        chmod 700 ~/.ssh
+        printf '%s\n' "$SSH_KEY" > ~/.ssh/deploy_key
+        chmod 600 ~/.ssh/deploy_key
+        printf '%s\n' "$KNOWN_HOSTS" > ~/.ssh/known_hosts
+        chmod 644 ~/.ssh/known_hosts
+
+    - name: 上传部署文件并执行
+      shell: bash
+      env:
+        DEPLOY_HOST: ${{ inputs.host }}
+        DEPLOY_USER: ${{ inputs.user }}
+        DEPLOY_PORT: ${{ inputs.port }}
+        REMOTE_DIR: ${{ inputs.remote_dir }}
+        DEPLOY_ACTION: ${{ inputs.action }}
+        IMAGE_TAG: ${{ inputs.image_tag }}
+      run: |
+        set -euo pipefail
+        if [ -z "$DEPLOY_HOST" ] || [ -z "$DEPLOY_USER" ]; then
+          echo "::error::缺少 DEPLOY_HOST 或 DEPLOY_USER（请在目标 GitHub Environment 中配置）"
+          exit 1
+        fi
+        SSH_OPTS=(-i ~/.ssh/deploy_key -p "${DEPLOY_PORT}" -o StrictHostKeyChecking=yes -o BatchMode=yes -o ConnectTimeout=15)
+        TARGET="${DEPLOY_USER}@${DEPLOY_HOST}"
+
+        ssh "${SSH_OPTS[@]}" "$TARGET" "mkdir -p '${REMOTE_DIR}'"
+        scp -i ~/.ssh/deploy_key -P "${DEPLOY_PORT}" -o StrictHostKeyChecking=yes -o BatchMode=yes \
+          deploy/docker-compose.deploy.yml "${TARGET}:${REMOTE_DIR}/docker-compose.yml"
+        scp -i ~/.ssh/deploy_key -P "${DEPLOY_PORT}" -o StrictHostKeyChecking=yes -o BatchMode=yes \
+          deploy/remote-deploy.sh "${TARGET}:${REMOTE_DIR}/remote-deploy.sh"
+
+        ssh "${SSH_OPTS[@]}" "$TARGET" \
+          "cd '${REMOTE_DIR}' && chmod +x remote-deploy.sh && DEPLOY_DIR='${REMOTE_DIR}' DEPLOY_ACTION='${DEPLOY_ACTION}' IMAGE_TAG='${IMAGE_TAG}' bash remote-deploy.sh"
