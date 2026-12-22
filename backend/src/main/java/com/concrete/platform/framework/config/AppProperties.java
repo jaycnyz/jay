@@ -93,8 +93,10 @@ public class AppProperties {
     public static class Security {
         private int maxLoginFailures = 5;
         private int lockMinutes = 15;
-        /** 是否信任反向代理传入的 X-Forwarded-For 作为客户端 IP（仅在后端不直接对外暴露时开启） */
+        /** 是否信任反向代理传入的客户端 IP 头（仅当请求来自可信代理地址时生效） */
         private boolean trustProxy = false;
+        /** 可信代理地址/网段，逗号分隔（支持 IPv4/IPv6 CIDR） */
+        private String trustedProxies = "127.0.0.1,::1,172.16.0.0/12,10.0.0.0/8,192.168.0.0/16";
 
         public int getMaxLoginFailures() {
             return maxLoginFailures;
@@ -118,6 +120,14 @@ public class AppProperties {
 
         public void setTrustProxy(boolean trustProxy) {
             this.trustProxy = trustProxy;
+        }
+
+        public String getTrustedProxies() {
+            return trustedProxies;
+        }
+
+        public void setTrustedProxies(String trustedProxies) {
+            this.trustedProxies = trustedProxies;
         }
     }
 

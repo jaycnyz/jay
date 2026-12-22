@@ -22,6 +22,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
 
+import java.net.InetAddress;
 import java.time.Instant;
 
 /**
@@ -177,15 +178,102 @@ public class AuthService {
     }
 
     /**
-     * 解析客户端 IP：默认使用 TCP 对端地址（不可伪造）；仅当配置 trust-proxy=true 时采用反向代理传入的 X-Forwarded-For。
+     * 解析客户端 IP：
+     * - 默认使用 TCP 对端地址（不可伪造）；
+     * - 仅当 trust-proxy=true 且 TCP 对端属于可信代理网段时，才采用代理传入的客户端 IP 头：
+     *   优先 X-Real-IP（由 Nginx 覆盖写入），其次取 X-Forwarded-For 最右侧地址（由最近可信代理追加，左侧客户端伪造值不采信）。
      */
     private String resolveClientIp(HttpServletRequest request) {
-        if (appProperties.getSecurity().isTrustProxy()) {
+        String remote = normalizeIp(request.getRemoteAddr());
+        if (remote == null) {
+            remote = request.getRemoteAddr();
+        }
+        if (appProperties.getSecurity().isTrustProxy() && isTrustedProxy(remote)) {
+            String realIp = normalizeIp(request.getHeader("X-Real-IP"));
+            if (realIp != null) {
+                return realIp;
+            }
             String forwarded = request.getHeader("X-Forwarded-For");
             if (StringUtils.hasText(forwarded)) {
-                return forwarded.split(",")[0].trim();
+                String[] parts = forwarded.split(",");
+                for (int i = parts.length - 1; i >= 0; i--) {
+                    String candidate = normalizeIp(parts[i]);
+                    if (candidate != null) {
+                        return candidate;
+                    }
+                }
             }
         }
-        return request.getRemoteAddr();
+        return remote;
+    }
+
+    private String normalizeIp(String value) {
+        if (!StringUtils.hasText(value)) {
+            return null;
+        }
+        String trimmed = value.trim();
+        if (trimmed.length() > 64 || !trimmed.matches("[0-9a-fA-F:.]+")) {
+            return null;
+        }
+        try {
+            return InetAddress.getByName(trimmed).getHostAddress();
+        } catch (Exception ex) {
+            return null;
+        }
+    }
+
+    private boolean isTrustedProxy(String remoteIp) {
+        String config = appProperties.getSecurity().getTrustedProxies();
+        if (!StringUtils.hasText(config) || remoteIp == null) {
+            return false;
+        }
+        try {
+            InetAddress remote = InetAddress.getByName(remoteIp);
+            for (String entry : config.split(",")) {
+                String trimmed = entry.trim();
+                if (trimmed.isEmpty()) {
+                    continue;
+                }
+                if (trimmed.contains("/")) {
+                    String[] parts = trimmed.split("/");
+                    if (parts.length != 2) {
+                        continue;
+                    }
+                    InetAddress network = InetAddress.getByName(parts[0]);
+                    int prefix = Integer.parseInt(parts[1]);
+                    if (remote.getAddress().length == network.getAddress().length
+                            && prefixMatches(remote.getAddress(), network.getAddress(), prefix)) {
+                        return true;
+                    }
+                } else {
+                    InetAddress allowed = InetAddress.getByName(trimmed);
+                    if (java.util.Arrays.equals(remote.getAddress(), allowed.getAddress())) {
+                        return true;
+                    }
+                }
+            }
+        } catch (Exception ex) {
+            return false;
+        }
+        return false;
+    }
+
+    private boolean prefixMatches(byte[] address, byte[] network, int prefix) {
+        int maxBits = address.length * 8;
+        if (prefix < 0 || prefix > maxBits) {
+            return false;
+        }
+        int fullBytes = prefix / 8;
+        for (int i = 0; i < fullBytes; i++) {
+            if (address[i] != network[i]) {
+                return false;
+            }
+        }
+        int remainingBits = prefix % 8;
+        if (remainingBits == 0) {
+            return true;
+        }
+        int mask = 0xFF << (8 - remainingBits);
+        return (address[fullBytes] & mask) == (network[fullBytes] & mask);
     }
 }

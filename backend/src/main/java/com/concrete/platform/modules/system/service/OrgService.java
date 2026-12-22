@@ -157,6 +157,7 @@ public class OrgService {
             throw BizException.forbidden("仅全局数据范围用户可设置为集团或站点类型");
         }
 
+        String previousType = org.getOrgType();
         org.setParentId(parentId);
         org.setCode(code);
         org.setName(request.name().trim());
@@ -166,19 +167,31 @@ public class OrgService {
         org.setRemark(trimToNull(request.remark()));
         org.setUpdatedBy(current.getId());
         orgRepository.save(org);
-        syncSubtreeUserSiteId(org, current.getId());
+        syncSubtreeUserSiteId(org, previousType, current.getId());
         return toNode(org);
     }
 
     /**
-     * 部门移动到其他站点后，同步该部门及其下级组织内用户的 site_id，避免用户站点归属与组织树不一致。
+     * 同步组织子树内用户的 site_id：
+     * - 部门移动到其他站点：更新为该部门当前所属站点；
+     * - 部门升级为站点（DEPARTMENT -> SITE）：更新为新站点自身 ID；
+     * - 其余情况无需变更。
      */
-    private void syncSubtreeUserSiteId(SysOrg org, Long operatorId) {
-        if (SystemConstants.ORG_TYPE_SITE.equals(org.getOrgType())
-                || SystemConstants.ORG_TYPE_GROUP.equals(org.getOrgType())) {
+    private void syncSubtreeUserSiteId(SysOrg org, String previousType, Long operatorId) {
+        if (SystemConstants.ORG_TYPE_GROUP.equals(org.getOrgType())) {
             return;
         }
         List<SysOrg> all = orgRepository.findByTenantIdOrderBySortOrderAscIdAsc(org.getTenantId());
+        Set<Long> subtreeIds = collectSubtreeIds(all, org.getId());
+        if (subtreeIds.isEmpty()) {
+            return;
+        }
+        if (SystemConstants.ORG_TYPE_SITE.equals(org.getOrgType())) {
+            if (!SystemConstants.ORG_TYPE_SITE.equals(previousType)) {
+                userRepository.updateSiteIdByOrgIds(subtreeIds, org.getId(), operatorId);
+            }
+            return;
+        }
         Map<Long, SysOrg> orgMap = new HashMap<>();
         all.forEach(item -> orgMap.put(item.getId(), item));
         SysOrg current = orgMap.getOrDefault(org.getId(), org);
@@ -194,10 +207,7 @@ public class OrgService {
         if (siteId == null) {
             return;
         }
-        Set<Long> subtreeIds = collectSubtreeIds(all, org.getId());
-        if (!subtreeIds.isEmpty()) {
-            userRepository.updateSiteIdByOrgIds(subtreeIds, siteId, operatorId);
-        }
+        userRepository.updateSiteIdByOrgIds(subtreeIds, siteId, operatorId);
     }
 
     @Transactional

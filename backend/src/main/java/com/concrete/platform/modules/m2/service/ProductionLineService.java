@@ -27,6 +27,8 @@ import java.time.LocalTime;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -151,8 +153,7 @@ public class ProductionLineService {
         line.setRemark(trimToNull(request.remark()));
         line.setUpdatedBy(current.getId());
         lineRepository.save(line);
-        slotRepository.deleteByLineId(id);
-        List<ProductionLineSlot> slots = saveSlots(line, request.slots(), current);
+        List<ProductionLineSlot> slots = syncSlots(line, request.slots(), current);
         return toVo(line, slots);
     }
 
@@ -171,9 +172,62 @@ public class ProductionLineService {
     }
 
     private List<ProductionLineSlot> saveSlots(ProductionLine line, List<SlotRequest> slotRequests, LoginUser current) {
+        List<SlotRequest> sorted = sortAndValidateSlots(slotRequests);
         List<ProductionLineSlot> saved = new ArrayList<>();
+        for (SlotRequest request : sorted) {
+            ProductionLineSlot slot = buildSlot(line, request, current);
+            slotRepository.save(slot);
+            saved.add(slot);
+        }
+        return saved;
+    }
+
+    /**
+     * 按 (start_time, end_time) 比对同步时段：保留的时间段原地更新，新增的插入、移除的删除，
+     * 避免“先整批删除再插入”导致保留原时间段时触发唯一约束冲突。
+     */
+    private List<ProductionLineSlot> syncSlots(ProductionLine line, List<SlotRequest> slotRequests, LoginUser current) {
+        List<ProductionLineSlot> existing = slotRepository.findByLineIdOrderByStartTimeAsc(line.getId());
+        List<SlotRequest> sorted = sortAndValidateSlots(slotRequests);
+        if (sorted.isEmpty()) {
+            if (!existing.isEmpty()) {
+                slotRepository.deleteAll(existing);
+            }
+            return List.of();
+        }
+        Map<String, ProductionLineSlot> existingMap = new LinkedHashMap<>();
+        for (ProductionLineSlot slot : existing) {
+            existingMap.put(slotKey(slot.getStartTime(), slot.getEndTime()), slot);
+        }
+        List<ProductionLineSlot> result = new ArrayList<>();
+        Set<Long> keptIds = new HashSet<>();
+        for (SlotRequest request : sorted) {
+            String key = slotKey(request.startTime(), request.endTime());
+            ProductionLineSlot matched = existingMap.get(key);
+            if (matched != null) {
+                matched.setCapacity(request.capacity());
+                matched.setRemark(trimToNull(request.remark()));
+                matched.setUpdatedBy(current.getId());
+                slotRepository.save(matched);
+                keptIds.add(matched.getId());
+                result.add(matched);
+            } else {
+                ProductionLineSlot created = buildSlot(line, request, current);
+                slotRepository.save(created);
+                result.add(created);
+            }
+        }
+        for (ProductionLineSlot slot : existing) {
+            if (!keptIds.contains(slot.getId())) {
+                slotRepository.delete(slot);
+            }
+        }
+        return result;
+    }
+
+    private List<SlotRequest> sortAndValidateSlots(List<SlotRequest> slotRequests) {
         if (slotRequests == null || slotRequests.isEmpty()) {
-            return saved;
+            return List.of();
         }
         List<SlotRequest> sorted = slotRequests.stream()
                 .sorted(Comparator.comparing(SlotRequest::startTime))
@@ -188,20 +242,29 @@ public class ProductionLineService {
             if (previousEnd != null && start.isBefore(LocalTime.parse(previousEnd))) {
                 throw BizException.badRequest("时段产能时间段不能重叠：" + request.startTime());
             }
+            if (request.capacity() == null || request.capacity().compareTo(BigDecimal.ZERO) <= 0) {
+                throw BizException.badRequest("时段产能必须大于 0");
+            }
             previousEnd = request.endTime();
-            ProductionLineSlot slot = new ProductionLineSlot();
-            slot.setTenantId(line.getTenantId());
-            slot.setLineId(line.getId());
-            slot.setStartTime(request.startTime());
-            slot.setEndTime(request.endTime());
-            slot.setCapacity(request.capacity());
-            slot.setRemark(trimToNull(request.remark()));
-            slot.setCreatedBy(current.getId());
-            slot.setUpdatedBy(current.getId());
-            slotRepository.save(slot);
-            saved.add(slot);
         }
-        return saved;
+        return sorted;
+    }
+
+    private ProductionLineSlot buildSlot(ProductionLine line, SlotRequest request, LoginUser current) {
+        ProductionLineSlot slot = new ProductionLineSlot();
+        slot.setTenantId(line.getTenantId());
+        slot.setLineId(line.getId());
+        slot.setStartTime(request.startTime());
+        slot.setEndTime(request.endTime());
+        slot.setCapacity(request.capacity());
+        slot.setRemark(trimToNull(request.remark()));
+        slot.setCreatedBy(current.getId());
+        slot.setUpdatedBy(current.getId());
+        return slot;
+    }
+
+    private String slotKey(String startTime, String endTime) {
+        return startTime + "-" + endTime;
     }
 
     private void validateRequest(LineSaveRequest request) {

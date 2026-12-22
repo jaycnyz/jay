@@ -80,6 +80,51 @@ class M2IntegrationTest extends AbstractIntegrationTest {
     }
 
     @Test
+    void updatingLineWithRetainedSlotsDoesNotConflict() throws Exception {
+        String adminToken = loginAsAdmin();
+        String suffix = uniqueSuffix();
+        String code = "LINE-SYNC-" + suffix;
+        Map<String, Object> payload = linePayload(code, "时段同步产线", "VOLUME", 300, 8, "WARN",
+                List.of(Map.of("startTime", "08:00", "endTime", "12:00", "capacity", 100),
+                        Map.of("startTime", "13:00", "endTime", "18:00", "capacity", 120)));
+        MvcResult createResult = mockMvc.perform(post("/api/m2/lines")
+                        .header("Authorization", bearer(adminToken))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json(payload)))
+                .andExpect(status().isOk())
+                .andReturn();
+        long lineId = readBody(createResult).path("data").path("id").asLong();
+        long firstSlotId = readBody(createResult).path("data").path("slots").get(0).path("id").asLong();
+
+        // 保留原时间段仅修改产能/名称：应原地更新，不触发唯一约束冲突
+        mockMvc.perform(put("/api/m2/lines/" + lineId)
+                        .header("Authorization", bearer(adminToken))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json(linePayload(code, "时段同步产线改", "VOLUME", 320, 8, "WARN",
+                                List.of(Map.of("startTime", "08:00", "endTime", "12:00", "capacity", 110),
+                                        Map.of("startTime", "13:00", "endTime", "18:00", "capacity", 130))))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.slots.length()").value(2))
+                .andExpect(jsonPath("$.data.slots[0].id").value(firstSlotId))
+                .andExpect(jsonPath("$.data.slots[0].capacity").value(110.0))
+                .andExpect(jsonPath("$.data.slots[1].capacity").value(130.0));
+
+        // 保留一个、删除一个、新增一个时间段
+        mockMvc.perform(put("/api/m2/lines/" + lineId)
+                        .header("Authorization", bearer(adminToken))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json(linePayload(code, "时段同步产线改", "VOLUME", 320, 8, "WARN",
+                                List.of(Map.of("startTime", "08:00", "endTime", "12:00", "capacity", 115),
+                                        Map.of("startTime", "12:00", "endTime", "18:00", "capacity", 150))))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.slots.length()").value(2))
+                .andExpect(jsonPath("$.data.slots[0].id").value(firstSlotId))
+                .andExpect(jsonPath("$.data.slots[0].capacity").value(115.0))
+                .andExpect(jsonPath("$.data.slots[1].startTime").value("12:00"))
+                .andExpect(jsonPath("$.data.slots[1].capacity").value(150.0));
+    }
+
+    @Test
     void scheduleDraftCapacityCheckAndTruckSplit() throws Exception {
         String adminToken = loginAsAdmin();
         String suffix = uniqueSuffix();

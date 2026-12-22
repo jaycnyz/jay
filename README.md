@@ -108,7 +108,8 @@ npm run dev
 | `APP_ADMIN_INITIAL_PASSWORD` | 空 | 管理员初始密码（8-64 位）；为空时首次启动生成随机口令并输出到日志 |
 | `APP_ADMIN_FORCE_PASSWORD_CHANGE` | `true` | 首次登录是否强制修改密码 |
 | `APP_LOGIN_MAX_FAILURES` / `APP_LOGIN_LOCK_MINUTES` | `5` / `15` | 按「用户名 + 来源 IP」维度的连续登录失败锁定阈值与锁定时长 |
-| `APP_TRUST_PROXY` | `false` | 后端不直接对外暴露且由可信反向代理注入 `X-Forwarded-For` 时设为 `true` |
+| `APP_TRUST_PROXY` | `false` | 开启后仅当 TCP 对端属于 `APP_TRUSTED_PROXIES` 时采用 `X-Real-IP` / `X-Forwarded-For` 最右侧地址；Compose 中默认 `true` |
+| `APP_TRUSTED_PROXIES` | `127.0.0.1,::1,172.16.0.0/12,10.0.0.0/8,192.168.0.0/16` | 可信反向代理地址/网段（IPv4/IPv6 CIDR），按实际部署收敛 |
 | `APP_COOKIE_SECURE` | `true` | 会话 Cookie 默认仅经 HTTPS 传输；本地 HTTP 调试请显式设为 `false` |
 | `APP_CORS_ALLOWED_ORIGINS` | `http://localhost:5173` | 允许跨域来源，逗号分隔 |
 
@@ -153,7 +154,7 @@ docker compose up -d --build
 
 | 验证项 | 命令 | 结果 |
 | --- | --- | --- |
-| 后端编译与测试 | `cd backend && mvn -B -o test`（测试属性注入测试专用 JWT 密钥与初始密码） | **通过**：`Tests run: 44, Failures: 0, Errors: 0, Skipped: 0`，`BUILD SUCCESS` |
+| 后端编译与测试 | `cd backend && mvn -B -o test`（测试属性注入测试专用 JWT 密钥与初始密码） | **通过**：`Tests run: 47, Failures: 0, Errors: 0, Skipped: 0`，`BUILD SUCCESS` |
 | 前端类型检查与构建 | `cd frontend && npm run build` | **通过**：`vue-tsc --noEmit` 无类型错误，`vite build` 成功（仅 Element Plus 主包体积提示） |
 | Docker Compose 编排 | `docker compose up -d --build` | **未执行**：当前环境无 Docker，待运维在 Docker 环境验证 |
 
@@ -163,7 +164,7 @@ docker compose up -d --build
 - `OrgDictIntegrationTest`（4）：组织树层级、组织 CRUD 与删除保护、字典类型/字典项 CRUD 与级联删除、审计分页过滤。
 - `SecurityHardeningIntegrationTest`（15）：角色分配越权拦截、角色管理自提权拦截、内置 ADMIN 权限不被清空、孤立按钮权限校验、重置密码旧令牌失效与强制改密流程、登录失败锁定、审计日志站点隔离、组织层级与用户站点一致性、目标账号权限边界（防重置管理员/高权限账号密码）、改密审计脱敏、登录锁定按来源 IP 隔离防 DoS、部门跨站移动同步用户站点、历史站点可删除（审计外键已移除）、Cookie 会话 CSRF 校验、旧默认管理员口令失效。
 - `M1IntegrationTest`（6）：客户与工地档案 CRUD；合同初始价格版本/生效/调价合并规则/版本追溯/失效与审计；订单全生命周期与改量/改时间/取消/作废留痕（操作人、时间、前后值）及审计；订单看板按状态/工地/日期汇总；回款登记与客户合同归属校验；M1 权限校验与站点/SELF 数据范围隔离。
-- `M2IntegrationTest`（6）：产线与时段产能 CRUD/唯一性/时段重叠校验；排产草稿从已确认订单顺序生成、BLOCK 阻止与 WARN 提示、车次向上取整拆分、插单高优先级与重复草稿拦截；任务单调整/状态流转/取消与审计；工地浇筑时间冲突与同一工地时段重叠提示；交接班提交/查询与审计；M2 站点隔离与权限校验。
+- `M2IntegrationTest`（7）：产线与时段产能 CRUD/唯一性/时段重叠校验、保留原时间段更新不触发唯一键冲突；排产草稿从已确认订单顺序生成、BLOCK 阻止与 WARN 提示、车次向上取整拆分、插单高优先级与重复草稿拦截；任务单调整/状态流转/取消与审计；工地浇筑时间冲突与同一工地时段重叠提示；交接班提交/查询与审计；M2 站点隔离与权限校验。
 - `JwtServiceTest`（2）：拒绝空/过短/占位密钥；令牌包含 `token_version` 声明。
 
 ## 已实现功能（M0）
@@ -174,7 +175,7 @@ docker compose up -d --build
 - **组织与站点**：集团/站点/部门三级树形管理，层级约束、新增下级、编辑、删除保护；站点维度为多站预留。
 - **数据字典**：字典类型与字典项维护、编码/值唯一约束、启用状态过滤、按编码查询启用项接口。
 - **操作审计**：`@Audit` AOP 自动记录写操作（操作人、站点、模块、动作、路径、脱敏参数，含 `oldPassword`/`newPassword` 等敏感字段，结果、失败原因、IP、耗时），登录/登出/改密显式记录；支持分页与多条件检索，按租户与站点数据范围隔离。
-- **会话安全**：HttpOnly + SameSite=Strict + Secure（默认开启）Cookie 会话；写请求启用双提交 CSRF 校验（前端自动获取并回传 `X-XSRF-TOKEN`）；登录失败锁定按「用户名 + 来源 IP」记录，避免攻击者锁定他人账号。
+- **会话安全**：HttpOnly + SameSite=Strict + Secure（默认开启）Cookie 会话；写请求启用双提交 CSRF 校验（前端自动获取并回传 `X-XSRF-TOKEN`，强制改密期间仍允许获取 `/api/auth/csrf`）；登录失败锁定按「用户名 + 来源 IP」记录，避免攻击者锁定他人账号；代理场景下 Nginx 覆盖写入 `X-Real-IP` / `X-Forwarded-For`，后端仅信任 `APP_TRUSTED_PROXIES` 来源并取最右侧地址，防止 IP 失真与伪造头绕过。
 - **前端**：登录页、基础布局（侧边栏菜单 + 顶栏用户菜单/修改密码/退出登录）、首页概览、修改密码页（含首次登录强制改密提示），以及用户/角色/组织/字典/审计五个管理页面。
 
 ## M1 客户与合同订单（P0）

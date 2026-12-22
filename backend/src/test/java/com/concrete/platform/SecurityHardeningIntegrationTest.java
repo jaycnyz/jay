@@ -227,6 +227,10 @@ class SecurityHardeningIntegrationTest extends AbstractIntegrationTest {
         mockMvc.perform(get("/api/auth/me").header("Authorization", bearer(resetToken)))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.mustChangePassword").value(true));
+        // 强制改密期间仍允许获取 CSRF 令牌，否则前端无法完成改密提交
+        mockMvc.perform(get("/api/auth/csrf").header("Authorization", bearer(resetToken)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.token").isNotEmpty());
         // 强制改密前禁止访问业务接口
         mockMvc.perform(get("/api/system/orgs/tree").header("Authorization", bearer(resetToken)))
                 .andExpect(status().isForbidden())
@@ -314,6 +318,158 @@ class SecurityHardeningIntegrationTest extends AbstractIntegrationTest {
             assertThat(item.path("username").asText()).isNotEqualTo(siteTwoUsername);
         }
         assertThat(list.toString()).doesNotContain(siteTwoUsername);
+    }
+
+    @Test
+    void loginLockoutUsesTrustedProxyClientIpAndIgnoresSpoofedHeaders() throws Exception {
+        String adminToken = loginAsAdmin();
+        String suffix = uniqueSuffix();
+        String password = "Proxy@123456";
+        String usernameA = "proxy_a_" + suffix;
+        String usernameB = "proxy_b_" + suffix;
+        String usernameC = "proxy_c_" + suffix;
+        createUser(adminToken, usernameA, password, SITE_ONE_ID, SITE_ONE_ID, List.of());
+        createUser(adminToken, usernameB, password, SITE_ONE_ID, SITE_ONE_ID, List.of());
+        createUser(adminToken, usernameC, password, SITE_ONE_ID, SITE_ONE_ID, List.of());
+
+        // 可信代理（127.0.0.1）下按 X-Real-IP 区分客户端：客户端 10.0.0.11 连续失败被锁定
+        for (int i = 0; i < 5; i++) {
+            mockMvc.perform(withCsrf(post("/api/auth/login"))
+                            .with(request -> {
+                                request.setRemoteAddr("127.0.0.1");
+                                return request;
+                            })
+                            .header("X-Real-IP", "10.0.0.11")
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content(json(Map.of("username", usernameA, "password", "Wrong@123456"))))
+                    .andExpect(status().isUnauthorized());
+        }
+        mockMvc.perform(withCsrf(post("/api/auth/login"))
+                        .with(request -> {
+                            request.setRemoteAddr("127.0.0.1");
+                            return request;
+                        })
+                        .header("X-Real-IP", "10.0.0.11")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json(Map.of("username", usernameA, "password", password))))
+                .andExpect(status().isTooManyRequests());
+        // 同一代理后其他客户端不受影响（避免 Nginx 代理 IP 失真导致误锁）
+        mockMvc.perform(withCsrf(post("/api/auth/login"))
+                        .with(request -> {
+                            request.setRemoteAddr("127.0.0.1");
+                            return request;
+                        })
+                        .header("X-Real-IP", "10.0.0.12")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json(Map.of("username", usernameA, "password", password))))
+                .andExpect(status().isOk());
+
+        // 无 X-Real-IP 时取 X-Forwarded-For 最右侧地址（代理追加的真实客户端），不采信左侧伪造值
+        for (int i = 0; i < 5; i++) {
+            mockMvc.perform(withCsrf(post("/api/auth/login"))
+                            .with(request -> {
+                                request.setRemoteAddr("127.0.0.1");
+                                return request;
+                            })
+                            .header("X-Forwarded-For", "1.2.3.4, 10.0.0.21")
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content(json(Map.of("username", usernameB, "password", "Wrong@123456"))))
+                    .andExpect(status().isUnauthorized());
+        }
+        mockMvc.perform(withCsrf(post("/api/auth/login"))
+                        .with(request -> {
+                            request.setRemoteAddr("127.0.0.1");
+                            return request;
+                        })
+                        .header("X-Forwarded-For", "10.0.0.21")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json(Map.of("username", usernameB, "password", password))))
+                .andExpect(status().isTooManyRequests());
+        mockMvc.perform(withCsrf(post("/api/auth/login"))
+                        .with(request -> {
+                            request.setRemoteAddr("127.0.0.1");
+                            return request;
+                        })
+                        .header("X-Forwarded-For", "10.0.0.22")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json(Map.of("username", usernameB, "password", password))))
+                .andExpect(status().isOk());
+
+        // 非可信代理来源伪造 X-Real-IP / X-Forwarded-For 无效：按 TCP 对端地址 203.0.113.5 计数
+        for (int i = 0; i < 5; i++) {
+            mockMvc.perform(withCsrf(post("/api/auth/login"))
+                            .with(request -> {
+                                request.setRemoteAddr("203.0.113.5");
+                                return request;
+                            })
+                            .header("X-Real-IP", "10.0.0.99")
+                            .header("X-Forwarded-For", "10.0.0.99")
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content(json(Map.of("username", usernameC, "password", "Wrong@123456"))))
+                    .andExpect(status().isUnauthorized());
+        }
+        // 更换伪造头不能绕过锁定
+        mockMvc.perform(withCsrf(post("/api/auth/login"))
+                        .with(request -> {
+                            request.setRemoteAddr("203.0.113.5");
+                            return request;
+                        })
+                        .header("X-Real-IP", "10.0.0.100")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json(Map.of("username", usernameC, "password", password))))
+                .andExpect(status().isTooManyRequests());
+        // 被伪造的 10.0.0.99 并未被锁定
+        mockMvc.perform(withCsrf(post("/api/auth/login"))
+                        .with(request -> {
+                            request.setRemoteAddr("127.0.0.1");
+                            return request;
+                        })
+                        .header("X-Real-IP", "10.0.0.99")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json(Map.of("username", usernameC, "password", password))))
+                .andExpect(status().isOk());
+    }
+
+    @Test
+    void promotingDepartmentToSiteSyncsUserSiteId() throws Exception {
+        String adminToken = loginAsAdmin();
+        String suffix = uniqueSuffix();
+        String code = "DEPT-PROMOTE-" + suffix;
+        MvcResult deptResult = mockMvc.perform(post("/api/system/orgs")
+                        .header("Authorization", bearer(adminToken))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json(Map.of(
+                                "parentId", SITE_ONE_ID,
+                                "code", code,
+                                "name", "待升级部门",
+                                "orgType", "DEPARTMENT",
+                                "sortOrder", 5,
+                                "status", "ENABLED"
+                        ))))
+                .andExpect(status().isOk())
+                .andReturn();
+        long deptId = readBody(deptResult).path("data").path("id").asLong();
+        long userId = createUser(adminToken, "promote_" + suffix, "Promote@123456", deptId, SITE_ONE_ID, List.of());
+
+        // 部门升级为站点后，该组织下用户 site_id 应同步为新站点自身 ID
+        mockMvc.perform(put("/api/system/orgs/" + deptId)
+                        .header("Authorization", bearer(adminToken))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json(Map.of(
+                                "parentId", 1,
+                                "code", code,
+                                "name", "升级站点",
+                                "orgType", "SITE",
+                                "sortOrder", 5,
+                                "status", "ENABLED"
+                        ))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.orgType").value("SITE"));
+
+        mockMvc.perform(get("/api/system/users/" + userId)
+                        .header("Authorization", bearer(adminToken)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.siteId").value(deptId));
     }
 
     @Test

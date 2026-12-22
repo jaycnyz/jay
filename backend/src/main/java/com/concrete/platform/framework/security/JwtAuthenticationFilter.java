@@ -31,7 +31,8 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
     private static final Logger log = LoggerFactory.getLogger(JwtAuthenticationFilter.class);
     private static final String BEARER_PREFIX = "Bearer ";
     private static final Set<String> PASSWORD_CHANGE_ALLOWED_PATHS = Set.of(
-            "/api/auth/login", "/api/auth/logout", "/api/auth/me", "/api/auth/password", "/api/health");
+            "/api/auth/login", "/api/auth/logout", "/api/auth/me", "/api/auth/password",
+            "/api/auth/csrf", "/api/health");
 
     private final JwtService jwtService;
     private final TokenBlacklist tokenBlacklist;

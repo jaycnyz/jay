@@ -30,7 +30,9 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
         "app.admin.initial-password=TestAdmin@123456",
         "app.admin.force-password-change=false",
         "app.security.max-login-failures=5",
-        "app.security.lock-minutes=15"
+        "app.security.lock-minutes=15",
+        "app.security.trust-proxy=true",
+        "app.security.trusted-proxies=127.0.0.1,::1,10.0.0.0/8"
 })
 @AutoConfigureMockMvc
 public abstract class AbstractIntegrationTest {
