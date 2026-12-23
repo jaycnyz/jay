@@ -1,0 +1,509 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="description" content="PriceLens 电商价格采集、清洗去重、横向对比与价格趋势分析工具">
+  <title>PriceLens 比价雷达 · 电商价格采集与对比</title>
+  <style>/*__INLINE_CSS__*/</style>
+  <link rel="stylesheet" href="/static/styles.css">
+</head>
+<body>
+  <a class="skip-link" href="#mainContent">跳到主要内容</a>
+  <header class="topbar">
+    <div class="container topbar-inner">
+      <a class="brand" href="#top" aria-label="PriceLens 首页">
+        <span class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 32 32" width="28" height="28"><path d="M7 22.5 13.2 16l4.4 3.6L25 10" fill="none" stroke="currentColor" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"/><circle cx="25" cy="10" r="3.5" fill="#34d399"/><path d="M7 6.5h18v19H7z" fill="none" stroke="currentColor" stroke-opacity=".35" stroke-width="1.5" rx="3"/></svg>
+        </span>
+        <span>PriceLens <em>比价雷达</em></span>
+      </a>
+      <nav class="main-nav" aria-label="主导航">
+        <a href="#overview">总览</a>
+        <a href="#example">数据示例</a>
+        <a href="#compare">横向对比</a>
+        <a href="#trend">价格趋势</a>
+        <a href="#diagnostics">采集诊断</a>
+        <a href="#architecture">架构方案</a>
+      </nav>
+      <div class="topbar-actions">
+        <span class="server-state" id="serverState"><i></i><span>本地分析引擎就绪</span></span>
+        <div class="export-group">
+          <button type="button" class="btn btn-ghost-dark btn-sm" id="downloadJsonBtn">下载 JSON</button>
+          <button type="button" class="btn btn-light btn-sm" id="downloadCsvBtn">导出 CSV</button>
+        </div>
+      </div>
+    </div>
+  </header>
+
+  <main id="mainContent">
+    <section class="hero" id="top">
+      <div class="container hero-grid">
+        <div class="hero-copy">
+          <div class="eyebrow"><span class="eyebrow-dot"></span> 京东 · 淘宝 / 天猫 · 拼多多　批量采集与可解释对比</div>
+          <h1>把分散的报价，<br>变成<span>可解释的购买决策</span></h1>
+          <p>从平台适配、字段标准化、同源去重，到性价比评分与历史价格曲线，一条命令完成；网页输入关键词即可现场运行。</p>
+          <div class="hero-tags">
+            <span>价格升序</span><span>原始值可追溯</span><span>SQLite 历史快照</span><span>无 CDN 依赖图表</span>
+          </div>
+        </div>
+        <div class="terminal-card" aria-label="命令行快速开始示例">
+          <div class="terminal-head"><span class="term-dots"><i></i><i></i><i></i></span><span>Terminal · CLI</span><button type="button" class="copy-cmd" data-copy="python3 price_tool.py &quot;无线降噪耳机&quot; --mode demo">复制命令</button></div>
+          <pre><code><span class="term-muted"># 立即可运行的离线演示（含清洗、对比、趋势）</span>
+<span class="term-prompt">$</span> python3 price_tool.py <span class="term-str">"无线降噪耳机"</span> --mode demo
+
+<span class="term-ok">✓</span> 原始 42 条 → 去重/清洗后 33 条
+<span class="term-ok">✓</span> 性价比评分、趋势图、CSV / JSON 已生成
+
+<span class="term-muted"># 启动交互网页（打开 http://127.0.0.1:8000）</span>
+<span class="term-prompt">$</span> python3 price_tool.py serve --port 8000</code></pre>
+        </div>
+      </div>
+    </section>
+
+    <div class="container collector-wrap">
+      <form class="collector-card" id="collectForm">
+        <div class="collector-main-row">
+          <div class="keyword-field">
+            <label for="keywordInput">商品关键词</label>
+            <div class="search-input-shell">
+              <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><circle cx="10.8" cy="10.8" r="6.8" fill="none" stroke="currentColor" stroke-width="2"/><path d="m16 16 4.2 4.2" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+              <input id="keywordInput" name="keyword" type="search" maxlength="60" value="无线降噪耳机" placeholder="例如：无线降噪耳机、机械键盘 87键、空气炸锅" autocomplete="off" required>
+              <button type="button" class="clear-input" id="clearKeywordBtn" aria-label="清空关键词">×</button>
+            </div>
+          </div>
+          <div class="platform-field">
+            <span class="field-label">采集平台（至少 1 个）</span>
+            <div class="platform-options" role="group" aria-label="选择平台">
+              <label class="platform-chip jd-chip"><input type="checkbox" name="platforms" value="jd" checked><span class="platform-logo">JD</span><span>京东</span><b>✓</b></label>
+              <label class="platform-chip tb-chip"><input type="checkbox" name="platforms" value="taobao" checked><span class="platform-logo">淘</span><span>淘宝/天猫</span><b>✓</b></label>
+              <label class="platform-chip pdd-chip"><input type="checkbox" name="platforms" value="pdd" checked><span class="platform-logo">拼</span><span>拼多多</span><b>✓</b></label>
+            </div>
+          </div>
+          <div class="submit-field">
+            <span class="field-label">&nbsp;</span>
+            <button type="submit" class="btn btn-primary btn-run" id="runBtn">
+              <span class="run-icon" aria-hidden="true">↗</span>
+              <span id="runBtnText">运行采集对比</span>
+              <kbd>Enter</kbd>
+            </button>
+          </div>
+        </div>
+
+        <div class="collector-sub-row">
+          <div class="mode-switch" role="radiogroup" aria-label="数据来源模式">
+            <label class="mode-option">
+              <input type="radio" name="mode" value="demo" checked>
+              <span class="mode-dot demo-dot"></span>
+              <span><strong>演示样本模式</strong><small>确定性模拟数据 · 秒级出结果</small></span>
+            </label>
+            <label class="mode-option">
+              <input type="radio" name="mode" value="live">
+              <span class="mode-dot live-dot"></span>
+              <span><strong>实时平台采集</strong><small>访问真实平台 · 绝不演示兜底</small></span>
+            </label>
+          </div>
+          <details class="advanced-settings" id="advancedSettings">
+            <summary>高级采集参数 <span class="summary-chevron">⌄</span></summary>
+            <div class="advanced-grid">
+              <label>采集通道
+                <select id="transportSelect">
+                  <option value="http">HTTP 直连解析（轻量快速）</option>
+                  <option value="browser">Playwright 浏览器（异步渲染/接口 JSON）</option>
+                </select>
+              </label>
+              <label>每平台原始上限
+                <select id="limitSelect">
+                  <option value="8">8 条 / 平台</option>
+                  <option value="12">12 条 / 平台</option>
+                  <option value="14" selected>14 条 / 平台</option>
+                  <option value="20">20 条 / 平台</option>
+                  <option value="30">30 条 / 平台</option>
+                  <option value="50">50 条 / 平台</option>
+                </select>
+              </label>
+              <label>最大页数
+                <select id="pagesSelect">
+                  <option value="1">1 页</option>
+                  <option value="2" selected>2 页</option>
+                  <option value="3">3 页</option>
+                  <option value="5">5 页（仅实时）</option>
+                </select>
+              </label>
+              <label>单请求超时（秒）
+                <select id="timeoutSelect">
+                  <option value="8">8 秒</option>
+                  <option value="12" selected>12 秒</option>
+                  <option value="20">20 秒</option>
+                  <option value="30">30 秒</option>
+                </select>
+              </label>
+              <label class="checkbox-inline" title="仅实时 HTTP 模式对京东最多补查 8 个商品详情页">
+                <input type="checkbox" id="enrichCheckbox"> 补充京东店铺评分（较慢）
+              </label>
+            </div>
+          </details>
+          <button type="button" class="btn btn-secondary btn-sm reset-sample-btn" id="resetSampleBtn">恢复初始示例</button>
+        </div>
+
+        <div class="run-progress" id="runProgress" hidden>
+          <div class="progress-track"><span></span></div>
+          <div class="progress-copy"><strong id="progressStage">正在启动任务…</strong><span id="progressTimer">0.0s</span></div>
+        </div>
+      </form>
+
+      <div class="source-banner" id="sourceBanner" role="status" aria-live="polite"></div>
+      <div class="live-help-banner" id="liveHelpBanner" hidden>
+        <div>
+          <strong>实时采集提示：不绕过验证码，也不伪造登录态</strong>
+          <p>HTTP 直连最易受登录墙与异步页面影响。若返回 <code>login_required</code> / <code>anti_bot</code>，可在本地配置环境变量 Cookie（<code>PRICE_SCOUT_JD_COOKIE</code>、<code>PRICE_SCOUT_TAOBAO_COOKIE</code>、<code>PRICE_SCOUT_PDD_COOKIE</code>），或安装 Playwright 后切换浏览器通道并配置 <code>PRICE_SCOUT_STORAGE_STATE</code>。请遵守平台服务条款与 robots 规则。</p>
+        </div>
+      </div>
+    </div>
+
+    <div class="container">
+      <section class="section-block overview-section" id="overview" aria-labelledby="overviewTitle">
+        <div class="run-context-bar">
+          <div class="run-context-left">
+            <span class="context-label">当前报告</span>
+            <strong id="contextKeyword">无线降噪耳机</strong>
+            <span class="mode-badge" id="contextModeBadge">演示数据</span>
+            <span class="context-time" id="contextTime"></span>
+          </div>
+          <div class="run-context-right" id="contextRight"></div>
+        </div>
+        <h2 id="overviewTitle" class="sr-only">结果总览</h2>
+        <div class="kpi-grid" id="kpiGrid"></div>
+        <div class="platform-strip" id="platformStrip"></div>
+      </section>
+
+      <section class="section-block" id="example" aria-labelledby="exampleTitle">
+        <div class="section-heading">
+          <div>
+            <div class="section-kicker">INPUT → OUTPUT · 内置示例与现场运行同步更新</div>
+            <h2 id="exampleTitle">数据示例与对应处理结果</h2>
+            <p>左侧是未经处理的采集候选（含区间/券后价格、跨页重复、异常价格、推广位与追踪参数），右侧是经过同一清洗管线的真实输出。</p>
+          </div>
+          <span class="section-badge" id="exampleBadge">首屏预置结果</span>
+        </div>
+
+        <div class="pipeline-steps" id="pipelineSteps"></div>
+
+        <div class="card example-card">
+          <div class="card-toolbar wrap-toolbar">
+            <div class="segmented-tabs" id="exampleViewTabs" role="tablist" aria-label="示例查看方式">
+              <button type="button" role="tab" aria-selected="true" data-example-view="paired">并排预览</button>
+              <button type="button" role="tab" aria-selected="false" data-example-view="raw">只看原始输入</button>
+              <button type="button" role="tab" aria-selected="false" data-example-view="clean">只看清洗输出</button>
+              <button type="button" role="tab" aria-selected="false" data-example-view="json">字段级 JSON 对照</button>
+            </div>
+            <div class="example-actions" id="jsonScenarioBar" hidden>
+              <label class="inline-select-label">对照场景
+                <select id="jsonScenarioSelect">
+                  <option value="duplicate">同源跨页重复 → 合并为一条</option>
+                  <option value="normal">原始字段 → 标准化字段</option>
+                  <option value="invalid">异常价格 / 推广记录 → 剔除原因</option>
+                </select>
+              </label>
+            </div>
+          </div>
+          <div class="example-body" id="exampleContent"></div>
+        </div>
+      </section>
+
+      <section class="section-block" id="recommendations" aria-labelledby="recTitle">
+        <div class="section-heading compact-heading">
+          <div>
+            <div class="section-kicker">VALUE FOR MONEY</div>
+            <h2 id="recTitle">性价比推荐 Top 3</h2>
+            <p>综合到手价、店铺评分与 log 压缩后的销量/评价热度；每条理由均来自当前样本。</p>
+          </div>
+          <a href="#scoreModelCard" class="text-link">查看评分公式与边界 →</a>
+        </div>
+        <div class="recommendation-grid" id="recommendationGrid"></div>
+      </section>
+
+      <section class="section-block" id="compare" aria-labelledby="compareTitle">
+        <div class="section-heading">
+          <div>
+            <div class="section-kicker">SIDE-BY-SIDE</div>
+            <h2 id="compareTitle">商品横向对比</h2>
+            <p>默认选取各平台最低价商品并排比较；也可勾选任意 2–4 件商品，观察价格、热度、评分与性价比的取舍。</p>
+          </div>
+          <div class="compare-presets">
+            <button type="button" class="btn btn-secondary btn-sm" id="presetPlatformMinBtn">各平台最低价</button>
+            <button type="button" class="btn btn-secondary btn-sm" id="presetTopScoreBtn">性价比 Top 3</button>
+            <button type="button" class="btn btn-ghost btn-sm" id="clearCompareBtn">清空</button>
+          </div>
+        </div>
+
+        <div class="compare-selection-bar" id="compareSelectionBar"></div>
+        <div class="visual-grid">
+          <div class="card chart-card">
+            <div class="card-head">
+              <div><h3>价格 × 性价比象限</h3><p>越靠左、越靠上越占优；点击圆点可加入/移出对比</p></div>
+              <span class="legend-mini"><i class="dot-jd"></i>京东 <i class="dot-tb"></i>淘天 <i class="dot-pdd"></i>拼多多</span>
+            </div>
+            <div class="chart-box scatter-box" id="scatterChart"></div>
+          </div>
+          <div class="card chart-card">
+            <div class="card-head">
+              <div><h3>已选商品价格横条对比</h3><p>横条长度按当前已选商品最高价缩放，仅用于视觉比较</p></div>
+              <span class="selected-counter" id="selectedCounter">已选 0/4</span>
+            </div>
+            <div class="chart-box" id="comparePriceChart"></div>
+          </div>
+        </div>
+
+        <div class="card comparison-matrix-card">
+          <div class="card-head">
+            <div><h3>参数并排矩阵</h3><p>缺失值明确显示“暂无”，避免把缺失当作低分</p></div>
+          </div>
+          <div class="table-scroll" id="compareMatrix"></div>
+        </div>
+      </section>
+
+      <section class="section-block" id="items" aria-labelledby="itemsTitle">
+        <div class="section-heading compact-heading">
+          <div>
+            <div class="section-kicker">SORTED OFFERS</div>
+            <h2 id="itemsTitle">全部有效报价明细</h2>
+            <p>默认按价格从低到高排列；筛选只改变当前展示，不改变历史库与统计样本。</p>
+          </div>
+          <span class="sort-guarantee">↕ 默认：价格从低到高</span>
+        </div>
+        <div class="card items-card">
+          <div class="filter-bar">
+            <label class="filter-search"><span class="sr-only">筛选标题或店铺</span><input type="search" id="filterQuery" placeholder="筛选商品名 / 店铺名…"></label>
+            <label><span>平台</span><select id="filterPlatform"><option value="all">全部平台</option><option value="jd">京东</option><option value="taobao">淘宝/天猫</option><option value="pdd">拼多多</option></select></label>
+            <label><span>标签</span><select id="filterBadge"><option value="all">全部标签</option><option value="性价比首选">性价比首选</option><option value="当前最低价">当前最低价</option><option value="热销高口碑">热销高口碑</option><option value="平台性价比优选">平台性价比优选</option></select></label>
+            <label><span>最高价格</span><input type="number" id="filterMaxPrice" min="0" step="10" placeholder="不限"></label>
+            <label><span>排序</span><select id="filterSort"><option value="price_asc">价格：低到高（默认）</option><option value="price_desc">价格：高到低</option><option value="score_desc">性价比：高到低</option><option value="sales_desc">销量/评价：高到低</option><option value="rating_desc">店铺评分：高到低</option></select></label>
+            <button type="button" class="btn btn-ghost btn-sm" id="resetFiltersBtn">重置筛选</button>
+          </div>
+          <div class="table-meta" id="tableMeta"></div>
+          <div class="table-scroll items-table-wrap">
+            <table class="data-table items-table">
+              <thead>
+                <tr>
+                  <th class="checkbox-col"><span class="sr-only">选择</span></th>
+                  <th class="rank-col">#</th>
+                  <th>商品与店铺</th>
+                  <th>平台</th>
+                  <th class="num-col">价格</th>
+                  <th>销量 / 评价口径</th>
+                  <th class="num-col">店铺评分</th>
+                  <th>性价比</th>
+                  <th>标注</th>
+                  <th class="action-col">操作</th>
+                </tr>
+              </thead>
+              <tbody id="itemsBody"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <section class="section-block" id="trend" aria-labelledby="trendTitle">
+        <div class="section-heading">
+          <div>
+            <div class="section-kicker">PRICE HISTORY</div>
+            <h2 id="trendTitle">价格趋势图表</h2>
+            <p>按“天 + 商品”保留当天最新观测，再汇总各平台每日最低价与整体中位价；断点不做插值伪造。</p>
+          </div>
+          <span class="trend-kind-badge" id="trendKindBadge"></span>
+        </div>
+        <div class="card trend-card">
+          <div class="trend-toolbar">
+            <div class="trend-legend" id="trendLegend"></div>
+            <label class="checkbox-inline trend-median-toggle"><input type="checkbox" id="trendMedianToggle" checked> 显示整体中位价虚线</label>
+          </div>
+          <div class="trend-layout">
+            <div class="chart-box trend-chart-box" id="trendChart"></div>
+            <aside class="trend-insights" id="trendInsights"></aside>
+          </div>
+          <div class="trend-note" id="trendNote"></div>
+        </div>
+      </section>
+
+      <section class="section-block" id="diagnostics" aria-labelledby="diagnosticsTitle">
+        <div class="section-heading compact-heading">
+          <div>
+            <div class="section-kicker">OBSERVABILITY & DATA QUALITY</div>
+            <h2 id="diagnosticsTitle">采集诊断与清洗证据</h2>
+            <p>逐平台状态、失败原因、耗时、请求数以及被剔除/去重样例全部可见，方便定位反爬或解析器问题。</p>
+          </div>
+        </div>
+        <div class="diagnostic-grid" id="diagnosticGrid"></div>
+        <div class="two-col-cards">
+          <div class="card quality-card">
+            <div class="card-head"><div><h3>被拦截记录样例（最多展示 15 条）</h3><p>价格缺失/异常或为推广位时整条剔除，保留原因供复核</p></div></div>
+            <div id="removedExamples" class="compact-list"></div>
+          </div>
+          <div class="card notes-card">
+            <div class="card-head"><div><h3>口径与合规说明</h3><p>结果解读前请核对以下边界</p></div></div>
+            <ul class="notes-list" id="methodNotes"></ul>
+          </div>
+        </div>
+      </section>
+
+      <section class="section-block architecture-section" id="architecture" aria-labelledby="architectureTitle">
+        <div class="section-heading">
+          <div>
+            <div class="section-kicker">SYSTEM ARCHITECTURE</div>
+            <h2 id="architectureTitle">整体架构、核心采集逻辑与可视化方案</h2>
+            <p>分层解耦：平台页面结构变化只影响对应 Adapter，清洗、评分、历史存储、CLI 与网页共享同一领域模型。</p>
+          </div>
+          <span class="section-badge neutral-badge">Python · SQLite · 原生 SVG</span>
+        </div>
+
+        <div class="arch-flow" aria-label="系统数据流架构图">
+          <div class="arch-node">
+            <span class="arch-index">01</span><strong>输入与任务编排</strong>
+            <small>关键词 · 平台集合 · 页数/上限 · HTTP/Browser</small>
+            <p>参数校验、线程池并发、并发闸门、超时与请求预算</p>
+          </div>
+          <div class="arch-arrow" aria-hidden="true">→</div>
+          <div class="arch-node accent-node">
+            <span class="arch-index">02</span><strong>平台适配层 Adapters</strong>
+            <small>JDAdapter · TaobaoAdapter · PDDAdapter</small>
+            <p>DOM 选择器 + 内嵌 JSON + 网络响应 JSON；限速/重试/风控识别</p>
+          </div>
+          <div class="arch-arrow" aria-hidden="true">→</div>
+          <div class="arch-node">
+            <span class="arch-index">03</span><strong>清洗与标准化</strong>
+            <small>RawItem → Product</small>
+            <p>价格/销量/评分解析、推广与异常隔离、同源合并、价格升序</p>
+          </div>
+          <div class="arch-arrow" aria-hidden="true">→</div>
+          <div class="arch-node accent-node">
+            <span class="arch-index">04</span><strong>分析与历史层</strong>
+            <small>Value Score · SQLite Snapshot</small>
+            <p>中位数/分位数、性价比模型、标签推荐理由、按天历史聚合</p>
+          </div>
+          <div class="arch-arrow" aria-hidden="true">→</div>
+          <div class="arch-node">
+            <span class="arch-index">05</span><strong>交付与呈现层</strong>
+            <small>CLI · HTTP API · Web UI</small>
+            <p>终端表格、CSV/JSON、独立 HTML、对比矩阵与 SVG 交互图表</p>
+          </div>
+        </div>
+
+        <div class="arch-detail-grid">
+          <article class="card arch-detail-card wide-card">
+            <div class="card-head"><div><h3>数据获取核心逻辑</h3><p>真实页面解析与浏览器网络响应拦截双通道，所有来源显式标注</p></div></div>
+            <div class="arch-tabs" role="tablist" aria-label="架构详情切换">
+              <button type="button" class="active" data-arch-tab="fetch" role="tab" aria-selected="true">平台获取策略</button>
+              <button type="button" data-arch-tab="pipeline" role="tab" aria-selected="false">清洗与推荐算法</button>
+              <button type="button" data-arch-tab="visual" role="tab" aria-selected="false">数据可视化方案</button>
+              <button type="button" data-arch-tab="run" role="tab" aria-selected="false">运行与扩展指南</button>
+            </div>
+
+            <div class="arch-panel" data-arch-panel="fetch">
+              <div class="code-explain-grid">
+                <div>
+                  <h4>统一适配器契约</h4>
+                  <pre class="code-block"><code>class BaseAdapter(ABC):
+    def build_search_url(keyword, page) -> str: ...
+    def parse_html(html, source_page) -> list[RawItem]: ...
+    def fetch(keyword, pages, limit, transport):
+        # HTTP: 请求 → 状态码/跳转/风控识别 → 重试与退避
+        # Browser: Playwright 渲染 + 捕获真实 search/list JSON
+        # 解析优先级：语义 DOM → script 内嵌 JSON → 接口 JSON
+        # 输出 RawItem（保留原始字段）或结构化 CollectorError</code></pre>
+                  <p class="small-muted">浏览器通道只捕获用户正常访问页面时浏览器自身收到的 JSON 响应，不逆向伪造签名参数（如 anti-content / mtop token）。遇到登录墙或滑块验证时停止并给出诊断。</p>
+                </div>
+                <div class="field-map-list">
+                  <h4>三平台字段与难点映射</h4>
+                  <div class="platform-map-item jd-border">
+                    <strong>京东 <code>jd</code></strong>
+                    <p>搜索页 <code>li[data-sku]</code>；缺失价格按 SKU 批量请求 <code>p.3.cn/prices/mgets</code>。公开搜索页销量位通常是“累计评价”，单独标记口径；详情补查店铺评分可开关。</p>
+                    <small>URL：<code>item.jd.com/{sku}.html</code> · Cookie：京东登录 Cookie</small>
+                  </div>
+                  <div class="platform-map-item tb-border">
+                    <strong>淘宝 / 天猫 <code>taobao</code></strong>
+                    <p>优先商品详情锚点定位卡片；同时解析 <code>__INIT_DATA__</code>、<code>g_page_config</code> 等内嵌 JSON，兼容 title / raw_title、view_price、realSales、nick、dsr。</p>
+                    <small>常见阻塞：登录跳转、异步接口 token · URL：保留 <code>id</code></small>
+                  </div>
+                  <div class="platform-map-item pdd-border">
+                    <strong>拼多多 <code>pdd</code></strong>
+                    <p>解析 <code>window.rawData</code> / 搜索接口 JSON 中的 goods_id、goods_name、min_group_price、sales_tip、mall_name；接口整数分价格显式除以 100。</p>
+                    <small>常见阻塞：anti-content 风控 · URL：<code>goods.html?goods_id=</code></small>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div class="arch-panel" data-arch-panel="pipeline" hidden id="scoreModelCard">
+              <div class="formula-grid">
+                <div class="formula-card"><span>01 · 合法性校验</span><strong>先保留原始证据，再判字段有效性</strong><p>价格仅接受 0 &lt; p ≤ 10,000,000，优先识别“券后/到手价”；销量识别“万 / w / 千”及“已拼 / 人付款”；评分拒绝百分制好评率并限制在 (0, 5]。</p></div>
+                <div class="formula-card"><span>02 · 规范化与 URL</span><strong>NFKC + 去标签 + 去零宽字符</strong><p>追踪参数（utm_*、spm、scm 等）剥离，URL 碎片移除；京东/淘宝/拼多多链接按商品 ID 生成稳定规范地址。</p></div>
+                <div class="formula-card"><span>03 · 同源去重</span><strong>(platform, item_id) 主键合并</strong><p>跨页重复合并缺失字段，报价冲突取较低观测价并记质量备注；无 ID 时使用规范化 URL 或标题+店铺摘要。跨平台与跨店铺报价不合并。</p></div>
+                <div class="formula-card highlight-formula"><span>04 · 性价比模型</span><strong>S = 100 × Σ(wᵢ·cᵢ) / Σwᵢ</strong><p>基础权重：逆向价格 Min-Max 55% + 店铺评分 Min-Max 25% + log(1+销量/热度) Min-Max 20%。整维缺失移除该权重；单条缺失用该维中位归一值填补，展示字段仍为空。</p></div>
+              </div>
+              <div class="boundary-callout"><strong>为什么不直接横向比较所有“耳机”的分数？</strong>性价比分数只在当前关键词样本内有相对意义。入耳式与头戴式、不同容量/型号、单件与套装的规格差异无法从价格标签自动消除，因此推荐理由同时展示价格优势、评分/热度与跳转链接，最终购买前应核对规格与券后结算价。</div>
+            </div>
+
+            <div class="arch-panel" data-arch-panel="visual" hidden>
+              <div class="visual-plan-grid">
+                <div><h4>图形编码与交互</h4><ul class="plan-list"><li><strong>价格横条图</strong>：长度编码已选商品价格，颜色编码平台，适合精确比较少量候选。</li><li><strong>价格 × 性价比散点</strong>：X 轴价格、Y 轴性价比分数、半径轻微反映口碑完整度，中位线划分象限；支持悬停提示与点击联动表格勾选。</li><li><strong>价格趋势线</strong>：每条平台线编码“每日最低价”，虚线为整体样本中位价；缺失日期拆分为独立线段，不跨空值连线。</li></ul></div>
+                <div><h4>工程实现与可读性</h4><ul class="plan-list"><li><strong>零外部依赖</strong>：原生 SVG + CSS + JavaScript 计算 nice ticks、留白边距和坐标映射，离线 / 内网 / 静态导出文件均可渲染。</li><li><strong>可解释与可访问</strong>：图例可开关、十字准星浮层显示同日期全平台值、SVG <code>&lt;title&gt;</code> 辅助提示；下方保留可排序数据表，不只靠颜色传递状态。</li><li><strong>数据诚信</strong>：演示历史用独立 kind 写入并标注“模拟历史点位”；实时模式只读取真实运行快照，不用演示历史填充空曲线。</li></ul></div>
+              </div>
+            </div>
+
+            <div class="arch-panel" data-arch-panel="run" hidden>
+              <div class="run-guide-grid">
+                <div>
+                  <h4>命令行（直接可运行）</h4>
+                  <pre class="code-block"><code># 离线演示：输出终端表格 + JSON + CSV
+python3 price_tool.py "无线降噪耳机" --mode demo
+
+# 自定义平台与上限，并导出独立 HTML
+python3 price_tool.py collect "机械键盘" --platforms jd,taobao \
+  --mode demo --limit 20 --html output/键盘报告.html
+
+# 实时采集：HTTP 或 Playwright（失败不混入演示数据）
+python3 price_tool.py "无线降噪耳机" --mode live --transport http
+pip install -e ".[browser]" && playwright install chromium
+python3 price_tool.py "无线降噪耳机" --mode live --transport browser \
+  --storage-state ~/.price-scout/storage-state.json --headed
+
+# 启动网页服务
+python3 price_tool.py serve --host 127.0.0.1 --port 8000</code></pre>
+                </div>
+                <div>
+                  <h4>代码结构与测试</h4>
+                  <pre class="code-block"><code>price_tool.py                 # 可执行入口（支持简写与 collect 子命令）
+price_scout/
+  adapters/                   # jd / taobao / pdd / browser / demo
+  cleaning.py                 # 解析、规范化、去重、证据留存
+  analysis.py                 # 统计、性价比、标签与理由
+  history.py                  # SQLite 快照、隔离模式、日聚合趋势
+  service.py                  # 并发调度与统一报告模型
+  cli.py                      # 命令行与导出
+  web/                        # ThreadingHTTPServer + HTML/CSS/SVG JS
+tests/                        # 清洗、评分、解析器、历史、API、CLI 测试
+examples/                     # 首屏原始数据与结果示例 JSON</code></pre>
+                  <p class="small-muted">运行测试：<code>pytest -q</code>。历史数据库默认位于 <code>.runtime/prices.db</code>，可用 <code>--history-db</code> 或 <code>PRICE_SCOUT_DB</code> 指定。Cookie 只从环境变量读取，不会写入报告或日志。</p>
+                </div>
+              </div>
+            </div>
+          </article>
+        </div>
+      </section>
+    </div>
+  </main>
+
+  <footer class="footer">
+    <div class="container footer-inner">
+      <span><strong>PriceLens 比价雷达</strong> · 技术演示工具，与京东、淘宝、天猫、拼多多无隶属关系</span>
+      <span>请控制请求频率、遵守平台条款与适用法律 · 演示价格不构成真实报价</span>
+    </div>
+  </footer>
+
+  <div class="toast-region" id="toastRegion" aria-live="polite" aria-atomic="true"></div>
+  <script id="initial-report" type="application/json">"__INITIAL_REPORT_JSON__"</script>
+  <script>window.__STANDALONE_EXPORT__ = __STANDALONE_FLAG__;</script>
+  <script src="/static/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,2093 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="description" content="PriceLens 电商价格采集、清洗去重、横向对比与价格趋势分析工具">
+  <title>PriceLens 比价雷达 · 电商价格采集与对比</title>
+  <style>:root {
+  --bg: #f4f6fa;
+  --surface: #ffffff;
+  --surface-soft: #f8fafc;
+  --ink: #111827;
+  --ink-2: #334155;
+  --muted: #64748b;
+  --muted-2: #94a3b8;
+  --line: #e2e8f0;
+  --line-strong: #cbd5e1;
+  --navy: #0b1324;
+  --navy-2: #111d35;
+  --primary: #2563eb;
+  --primary-dark: #1d4ed8;
+  --primary-soft: #eff6ff;
+  --emerald: #059669;
+  --emerald-soft: #ecfdf5;
+  --amber: #d97706;
+  --amber-soft: #fffbeb;
+  --red: #dc2626;
+  --red-soft: #fef2f2;
+  --jd: #e1251b;
+  --taobao: #ff6a00;
+  --pdd: #e02e24;
+  --radius: 16px;
+  --radius-sm: 10px;
+  --shadow: 0 8px 28px rgba(15, 23, 42, 0.055);
+  --shadow-lg: 0 22px 55px rgba(15, 23, 42, 0.12);
+  --font: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif;
+  --mono: "SFMono-Regular", Consolas, "Liberation Mono", Menlo, monospace;
+}
+
+* { box-sizing: border-box; }
+html { scroll-behavior: smooth; scroll-padding-top: 82px; }
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--ink);
+  font-family: var(--font);
+  font-size: 14px;
+  line-height: 1.55;
+  -webkit-font-smoothing: antialiased;
+}
+[hidden] { display: none !important; }
+a { color: inherit; }
+button, input, select { font: inherit; }
+button { cursor: pointer; }
+button:disabled { cursor: not-allowed; opacity: .62; }
+:focus-visible { outline: 3px solid rgba(37, 99, 235, .3); outline-offset: 2px; }
+code, pre { font-family: var(--mono); }
+code { font-size: .88em; }
+.container { width: min(1240px, calc(100% - 40px)); margin: 0 auto; }
+.sr-only { position: absolute !important; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0,0,0,0); white-space: nowrap; border: 0; }
+.skip-link { position: fixed; left: 16px; top: -60px; z-index: 999; background: white; color: var(--primary); padding: 10px 16px; border-radius: 8px; box-shadow: var(--shadow); }
+.skip-link:focus { top: 12px; }
+
+/* Top bar */
+.topbar {
+  position: sticky; top: 0; z-index: 50;
+  background: rgba(11, 19, 36, .95);
+  backdrop-filter: blur(14px);
+  color: #e2e8f0;
+  border-bottom: 1px solid rgba(255,255,255,.08);
+}
+.topbar-inner { min-height: 66px; display: flex; align-items: center; justify-content: space-between; gap: 22px; }
+.brand { display: flex; align-items: center; gap: 10px; text-decoration: none; font-weight: 800; font-size: 18px; letter-spacing: -.2px; white-space: nowrap; color: #fff; }
+.brand em { font-style: normal; font-weight: 500; font-size: 13px; color: #94a3b8; margin-left: 5px; letter-spacing: 0; }
+.brand-mark { display: grid; place-items: center; width: 36px; height: 36px; border-radius: 10px; color: #60a5fa; background: rgba(37,99,235,.16); border: 1px solid rgba(96,165,250,.24); }
+.main-nav { display: flex; align-items: center; gap: 4px; }
+.main-nav a { text-decoration: none; color: #b6c2d4; font-size: 13px; padding: 8px 10px; border-radius: 8px; white-space: nowrap; transition: .18s; }
+.main-nav a:hover { color: white; background: rgba(255,255,255,.07); }
+.topbar-actions { display: flex; align-items: center; gap: 14px; }
+.server-state { display: flex; align-items: center; gap: 6px; color: #a7f3d0; font-size: 11px; white-space: nowrap; }
+.server-state i { width: 7px; height: 7px; border-radius: 50%; background: #34d399; box-shadow: 0 0 0 4px rgba(52,211,153,.12); }
+.export-group { display: flex; gap: 7px; }
+
+/* Buttons */
+.btn { display: inline-flex; align-items: center; justify-content: center; gap: 7px; border: 1px solid transparent; border-radius: 9px; font-weight: 650; line-height: 1.2; text-decoration: none; transition: background .16s, border-color .16s, transform .12s, box-shadow .16s; white-space: nowrap; }
+.btn:active:not(:disabled) { transform: translateY(1px); }
+.btn-primary { background: var(--primary); color: #fff; box-shadow: 0 6px 16px rgba(37, 99, 235, .2); }
+.btn-primary:hover:not(:disabled) { background: var(--primary-dark); box-shadow: 0 8px 20px rgba(37, 99, 235, .28); }
+.btn-secondary { background: #fff; color: var(--ink-2); border-color: var(--line); }
+.btn-secondary:hover:not(:disabled) { border-color: #94a3b8; background: #f8fafc; }
+.btn-ghost { background: transparent; color: var(--muted); }
+.btn-ghost:hover:not(:disabled) { background: #f1f5f9; color: var(--ink); }
+.btn-light { background: #fff; color: var(--navy); border-color: #fff; }
+.btn-light:hover { background: #e2e8f0; }
+.btn-ghost-dark { background: transparent; color: #dbeafe; border-color: rgba(255,255,255,.18); }
+.btn-ghost-dark:hover { background: rgba(255,255,255,.08); }
+.btn-sm { font-size: 12px; padding: 8px 12px; }
+
+/* Hero */
+.hero {
+  position: relative; overflow: hidden;
+  color: #f8fafc;
+  background:
+    radial-gradient(circle at 82% 18%, rgba(37, 99, 235, .24), transparent 30%),
+    radial-gradient(circle at 16% 80%, rgba(16, 185, 129, .1), transparent 27%),
+    linear-gradient(135deg, #0b1324 0%, #111d35 65%, #0d1930 100%);
+  padding: 48px 0 94px;
+}
+.hero::after {
+  content: ""; position: absolute; inset: 0; pointer-events: none; opacity: .13;
+  background-image: linear-gradient(rgba(148,163,184,.24) 1px, transparent 1px), linear-gradient(90deg, rgba(148,163,184,.24) 1px, transparent 1px);
+  background-size: 40px 40px;
+  mask-image: linear-gradient(to bottom, transparent, #000 40%, transparent);
+}
+.hero-grid { position: relative; z-index: 1; display: grid; grid-template-columns: 1.15fr .85fr; align-items: center; gap: 56px; }
+.eyebrow { display: inline-flex; align-items: center; gap: 8px; font-size: 12px; color: #bfdbfe; background: rgba(37,99,235,.12); border: 1px solid rgba(96,165,250,.2); border-radius: 99px; padding: 5px 11px; }
+.eyebrow-dot { width: 6px; height: 6px; background: #34d399; border-radius: 50%; }
+.hero h1 { font-size: clamp(32px, 4vw, 47px); line-height: 1.16; letter-spacing: -1.4px; margin: 18px 0 16px; font-weight: 820; }
+.hero h1 span { color: #60a5fa; }
+.hero-copy > p { color: #b6c2d4; font-size: 15px; max-width: 600px; margin: 0; line-height: 1.8; }
+.hero-tags { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 22px; }
+.hero-tags span { font-size: 11px; color: #cbd5e1; background: rgba(255,255,255,.05); border: 1px solid rgba(255,255,255,.1); padding: 4px 9px; border-radius: 6px; }
+.terminal-card { background: rgba(4, 10, 23, .8); border: 1px solid rgba(148,163,184,.2); border-radius: 14px; overflow: hidden; box-shadow: 0 28px 70px rgba(0,0,0,.28); backdrop-filter: blur(8px); }
+.terminal-head { display: flex; align-items: center; justify-content: space-between; padding: 11px 15px; background: rgba(255,255,255,.035); border-bottom: 1px solid rgba(255,255,255,.08); color: #94a3b8; font-size: 11px; }
+.term-dots { display: flex; gap: 5px; margin-right: auto; }
+.term-dots i { width: 8px; height: 8px; border-radius: 50%; background: #ef4444; }
+.term-dots i:nth-child(2) { background: #f59e0b; }
+.term-dots i:nth-child(3) { background: #10b981; }
+.terminal-head > span:nth-child(2) { margin-right: auto; margin-left: 10px; }
+.copy-cmd { background: transparent; border: 0; color: #93c5fd; font-size: 11px; padding: 3px 4px; }
+.terminal-card pre { margin: 0; padding: 20px 20px 22px; font-size: 11.5px; line-height: 1.85; color: #dbeafe; overflow-x: auto; }
+.term-muted { color: #64748b; } .term-prompt { color: #34d399; } .term-str { color: #fcd34d; } .term-ok { color: #34d399; }
+
+/* Collector */
+.collector-wrap { position: relative; z-index: 4; margin-top: -52px; }
+.collector-card { background: #fff; border: 1px solid var(--line); border-radius: 18px; padding: 22px 24px 16px; box-shadow: var(--shadow-lg); }
+.collector-main-row { display: grid; grid-template-columns: minmax(270px, 1.1fr) minmax(400px, 1.45fr) auto; gap: 20px; align-items: end; }
+.field-label, .keyword-field > label { display: block; font-size: 12px; font-weight: 700; color: var(--ink-2); margin-bottom: 8px; }
+.search-input-shell { height: 44px; display: flex; align-items: center; border: 1.5px solid var(--line-strong); border-radius: 10px; padding: 0 11px; color: var(--muted); transition: .16s; background: #fff; }
+.search-input-shell:focus-within { border-color: var(--primary); box-shadow: 0 0 0 4px rgba(37,99,235,.09); }
+.search-input-shell input { flex: 1; min-width: 0; border: 0; outline: 0; padding: 0 9px; color: var(--ink); font-size: 15px; font-weight: 600; background: transparent; }
+.search-input-shell input::-webkit-search-cancel-button { display: none; }
+.clear-input { border: 0; background: transparent; color: var(--muted-2); font-size: 20px; line-height: 1; padding: 2px 4px; }
+.platform-options { display: flex; gap: 8px; height: 44px; }
+.platform-chip { position: relative; flex: 1; display: flex; align-items: center; justify-content: center; gap: 6px; border: 1px solid var(--line); background: var(--surface-soft); border-radius: 10px; cursor: pointer; font-size: 12px; font-weight: 650; color: var(--ink-2); user-select: none; transition: .15s; padding: 0 8px; white-space: nowrap; }
+.platform-chip input { position: absolute; opacity: 0; pointer-events: none; }
+.platform-chip b { display: none; font-size: 10px; }
+.platform-logo { display: inline-grid; place-items: center; width: 23px; height: 23px; border-radius: 6px; color: #fff; font-size: 10px; font-weight: 800; flex-shrink: 0; }
+.jd-chip .platform-logo { background: var(--jd); } .tb-chip .platform-logo { background: var(--taobao); } .pdd-chip .platform-logo { background: var(--pdd); }
+.platform-chip:has(input:checked) { border-color: #93c5fd; background: var(--primary-soft); color: #1e40af; }
+.platform-chip:has(input:checked) b { display: inline; color: var(--primary); }
+.platform-chip:has(input:focus-visible) { outline: 3px solid rgba(37,99,235,.25); }
+.btn-run { height: 44px; padding: 0 19px; font-size: 14px; border-radius: 10px; }
+.btn-run kbd { font-family: var(--font); font-size: 10px; font-weight: 500; opacity: .75; background: rgba(255,255,255,.14); border: 1px solid rgba(255,255,255,.2); border-radius: 4px; padding: 2px 5px; margin-left: 4px; }
+.run-icon { font-size: 18px; line-height: 1; }
+.collector-sub-row { display: flex; align-items: center; gap: 18px; border-top: 1px solid #eef2f7; margin-top: 17px; padding-top: 14px; }
+.mode-switch { display: flex; align-items: center; gap: 8px; }
+.mode-option { display: flex; align-items: flex-start; gap: 8px; padding: 7px 12px; border: 1px solid transparent; border-radius: 9px; cursor: pointer; transition: .15s; }
+.mode-option:has(input:checked) { border-color: #bfdbfe; background: #f5f9ff; }
+.mode-option input { margin-top: 3px; accent-color: var(--primary); }
+.mode-option strong { display: block; font-size: 12px; color: var(--ink-2); line-height: 1.3; }
+.mode-option small { display: block; font-size: 10.5px; color: var(--muted); margin-top: 2px; }
+.mode-dot { width: 7px; height: 7px; border-radius: 50%; margin-top: 5px; }
+.demo-dot { background: #f59e0b; } .live-dot { background: #10b981; }
+.advanced-settings { position: relative; margin-left: auto; font-size: 12px; color: var(--ink-2); }
+.advanced-settings summary { cursor: pointer; list-style: none; font-weight: 650; padding: 8px 4px; white-space: nowrap; }
+.advanced-settings summary::-webkit-details-marker { display: none; }
+.advanced-settings[open] .summary-chevron { display: inline-block; transform: rotate(180deg); }
+.advanced-grid { position: absolute; right: 0; top: 38px; width: 640px; max-width: calc(100vw - 52px); background: #fff; border: 1px solid var(--line); box-shadow: var(--shadow-lg); border-radius: 12px; padding: 16px; z-index: 30; display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 13px; }
+.advanced-settings:not([open]) .advanced-grid { display: none !important; }
+.advanced-grid label { display: flex; flex-direction: column; gap: 5px; font-size: 11px; font-weight: 650; color: var(--muted); }
+.advanced-grid select, .advanced-grid input[type="checkbox"] { accent-color: var(--primary); }
+.advanced-grid select { height: 36px; border: 1px solid var(--line); border-radius: 8px; padding: 0 9px; color: var(--ink); background: #fff; font-size: 12px; }
+.advanced-grid .checkbox-inline { flex-direction: row; align-items: center; justify-content: flex-start; grid-column: span 2; color: var(--ink-2); font-size: 12px; }
+.checkbox-inline { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
+.checkbox-inline input { accent-color: var(--primary); }
+.reset-sample-btn { flex-shrink: 0; }
+.run-progress { margin-top: 14px; padding: 10px 12px; background: #f8fafc; border-radius: 9px; }
+.progress-track { height: 4px; background: #e2e8f0; border-radius: 4px; overflow: hidden; }
+.progress-track span { display: block; height: 100%; width: 36%; background: linear-gradient(90deg, var(--primary), #60a5fa, #34d399); border-radius: 4px; animation: slideProgress 1.3s ease-in-out infinite; }
+@keyframes slideProgress { 0% { transform: translateX(-110%); } 100% { transform: translateX(310%); } }
+.progress-copy { display: flex; justify-content: space-between; margin-top: 7px; font-size: 11.5px; color: var(--muted); }
+.progress-copy strong { color: var(--ink-2); font-weight: 600; }
+
+.source-banner { margin-top: 14px; border-radius: 11px; padding: 11px 15px; font-size: 12px; display: flex; align-items: flex-start; gap: 9px; border: 1px solid; line-height: 1.6; }
+.source-banner strong { font-weight: 700; }
+.source-banner.demo { background: var(--amber-soft); color: #92400e; border-color: #fde68a; }
+.source-banner.live { background: var(--emerald-soft); color: #065f46; border-color: #a7f3d0; }
+.source-banner.warn { background: var(--red-soft); color: #991b1b; border-color: #fecaca; }
+.live-help-banner { margin-top: 10px; background: #fff; border: 1px solid #bae6fd; border-left: 4px solid #0ea5e9; padding: 12px 16px; border-radius: 10px; font-size: 12px; }
+.live-help-banner p { margin: 5px 0 0; color: var(--muted); line-height: 1.7; }
+.live-help-banner code { color: #0369a1; background: #f0f9ff; padding: 1px 4px; border-radius: 4px; }
+
+/* Sections */
+.section-block { padding-top: 34px; scroll-margin-top: 72px; }
+.section-heading { display: flex; justify-content: space-between; align-items: flex-end; gap: 24px; margin-bottom: 18px; }
+.section-kicker { font-size: 10px; font-weight: 800; letter-spacing: 1.2px; color: var(--primary); margin-bottom: 5px; }
+.section-heading h2 { font-size: 23px; letter-spacing: -.4px; margin: 0; line-height: 1.3; }
+.section-heading p { margin: 6px 0 0; color: var(--muted); font-size: 12.5px; max-width: 790px; }
+.section-badge { flex-shrink: 0; background: var(--primary-soft); color: var(--primary-dark); font-size: 11px; font-weight: 700; border-radius: 99px; padding: 6px 11px; }
+.neutral-badge { background: #eef2f7; color: var(--ink-2); }
+.text-link { color: var(--primary); text-decoration: none; font-size: 12px; font-weight: 650; white-space: nowrap; }
+.text-link:hover { text-decoration: underline; }
+.card { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); box-shadow: var(--shadow); }
+.card-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; padding: 18px 20px 12px; }
+.card-head h3 { margin: 0; font-size: 15px; line-height: 1.4; }
+.card-head p { margin: 4px 0 0; font-size: 11.5px; color: var(--muted); }
+
+/* Overview */
+.overview-section { padding-top: 20px; }
+.run-context-bar { display: flex; justify-content: space-between; align-items: center; gap: 16px; margin-bottom: 14px; }
+.run-context-left { display: flex; align-items: center; flex-wrap: wrap; gap: 9px; }
+.context-label { font-size: 11px; color: var(--muted); }
+.run-context-left strong { font-size: 15px; }
+.mode-badge { font-size: 10.5px; font-weight: 700; border-radius: 5px; padding: 3px 7px; background: var(--amber-soft); color: #92400e; }
+.mode-badge.live { background: var(--emerald-soft); color: #047857; }
+.context-time { font-size: 11px; color: var(--muted); }
+.run-context-right { font-size: 11px; color: var(--muted); font-family: var(--mono); }
+.kpi-grid { display: grid; grid-template-columns: repeat(5, 1fr); gap: 13px; }
+.kpi-card { padding: 18px 18px 16px; position: relative; overflow: hidden; }
+.kpi-top { display: flex; justify-content: space-between; align-items: center; color: var(--muted); font-size: 11.5px; font-weight: 650; }
+.kpi-icon { width: 28px; height: 28px; border-radius: 8px; display: grid; place-items: center; font-size: 13px; background: var(--primary-soft); color: var(--primary); }
+.kpi-value { font-size: 28px; font-weight: 800; letter-spacing: -.8px; margin-top: 10px; line-height: 1.2; font-variant-numeric: tabular-nums; }
+.kpi-value small { font-size: 13px; font-weight: 650; letter-spacing: 0; color: var(--ink-2); margin-right: 2px; }
+.kpi-sub { margin-top: 8px; font-size: 11px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.kpi-card.highlight-kpi { border-color: #bfdbfe; background: linear-gradient(145deg, #fff, #f5f9ff); }
+.platform-strip { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; margin-top: 12px; }
+.platform-mini-card { display: flex; align-items: center; justify-content: space-between; gap: 10px; background: rgba(255,255,255,.78); border: 1px solid var(--line); border-radius: 11px; padding: 10px 14px; }
+.platform-mini-left { display: flex; align-items: center; gap: 9px; min-width: 0; }
+.platform-mini-logo { width: 28px; height: 28px; border-radius: 8px; color: #fff; font-weight: 800; font-size: 11px; display: grid; place-items: center; flex-shrink: 0; }
+.platform-mini-left strong { display: block; font-size: 12px; } .platform-mini-left small { display: block; font-size: 10.5px; color: var(--muted); }
+.platform-mini-stats { text-align: right; font-size: 11px; color: var(--muted); white-space: nowrap; }
+.platform-mini-stats strong { color: var(--ink); font-size: 13px; }
+
+/* Example pipeline */
+.pipeline-steps { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; margin-bottom: 12px; }
+.pipeline-step { background: #fff; border: 1px solid var(--line); border-radius: 11px; padding: 11px 13px; position: relative; min-width: 0; }
+.pipeline-step::after { content: "→"; position: absolute; right: -11px; top: 50%; transform: translateY(-50%); color: #94a3b8; font-weight: 700; z-index: 2; background: var(--bg); border-radius: 50%; font-size: 11px; }
+.pipeline-step:last-child::after { display: none; }
+.pipeline-step-top { display: flex; align-items: center; justify-content: space-between; font-size: 11px; color: var(--muted); }
+.pipeline-step-top b { color: var(--primary); font-family: var(--mono); font-size: 10px; }
+.pipeline-step strong { font-size: 21px; margin: 2px 0; display: block; font-variant-numeric: tabular-nums; }
+.pipeline-step p { margin: 0; font-size: 10.5px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.example-card { overflow: hidden; }
+.card-toolbar { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 12px 16px; border-bottom: 1px solid var(--line); background: #fbfcfe; }
+.segmented-tabs { display: flex; flex-wrap: wrap; gap: 3px; background: #eef2f7; padding: 3px; border-radius: 9px; }
+.segmented-tabs button { border: 0; background: transparent; color: var(--muted); font-size: 12px; font-weight: 600; padding: 7px 11px; border-radius: 7px; }
+.segmented-tabs button[aria-selected="true"] { background: #fff; color: var(--ink); box-shadow: 0 1px 4px rgba(15,23,42,.08); }
+.inline-select-label { display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: 11px; }
+.inline-select-label select { height: 32px; border: 1px solid var(--line); border-radius: 7px; background: #fff; color: var(--ink); padding: 0 8px; font-size: 12px; }
+.example-body { padding: 16px; }
+.example-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+.example-grid.single { grid-template-columns: 1fr; }
+.example-pane { border: 1px solid var(--line); border-radius: 11px; overflow: hidden; min-width: 0; }
+.pane-head { padding: 11px 13px; background: var(--surface-soft); border-bottom: 1px solid var(--line); display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.pane-head strong { font-size: 12.5px; display: flex; align-items: center; gap: 7px; }
+.pane-step-pill { font-size: 10px; background: #e2e8f0; color: var(--ink-2); padding: 2px 6px; border-radius: 4px; font-family: var(--mono); }
+.pane-head span:last-child { font-size: 10.5px; color: var(--muted); }
+.pane-table-scroll { overflow-x: auto; max-height: 360px; }
+.mini-table { width: 100%; border-collapse: collapse; font-size: 11px; }
+.mini-table th { position: sticky; top: 0; z-index: 1; background: #f8fafc; text-align: left; padding: 8px 9px; color: var(--muted); font-weight: 600; white-space: nowrap; border-bottom: 1px solid var(--line); }
+.mini-table td { padding: 8px 9px; border-bottom: 1px solid #f1f5f9; vertical-align: middle; }
+.mini-table tr:last-child td { border-bottom: 0; }
+.mini-table .title-cell { max-width: 210px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.raw-error { color: var(--red); background: var(--red-soft); padding: 1px 5px; border-radius: 4px; font-weight: 650; }
+.raw-ad { color: #92400e; background: var(--amber-soft); padding: 1px 5px; border-radius: 4px; }
+.price-mono { font-weight: 750; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.sort-ok { color: var(--emerald); font-size: 10px; font-weight: 700; }
+.json-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+.json-box { background: #0f172a; color: #e2e8f0; border-radius: 11px; overflow: hidden; min-width: 0; }
+.json-box-head { padding: 10px 14px; color: #cbd5e1; font-size: 12px; font-weight: 600; background: rgba(255,255,255,.04); border-bottom: 1px solid rgba(255,255,255,.08); }
+.json-box pre { margin: 0; padding: 14px; max-height: 420px; overflow: auto; font-size: 11px; line-height: 1.6; white-space: pre-wrap; word-break: break-word; }
+.mapping-note { grid-column: 1 / -1; background: var(--primary-soft); color: #1e40af; padding: 10px 12px; border-radius: 8px; font-size: 12px; }
+
+/* Recommendations */
+.recommendation-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px; }
+.rec-card { position: relative; padding: 20px; overflow: hidden; display: flex; flex-direction: column; }
+.rec-card.rank-1 { border-color: #93c5fd; box-shadow: 0 10px 32px rgba(37,99,235,.1); }
+.rec-card::before { content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 4px; background: #94a3b8; }
+.rec-card.rank-1::before { background: var(--primary); } .rec-card.rank-2::before { background: #0ea5e9; } .rec-card.rank-3::before { background: #10b981; }
+.rec-top { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; }
+.rec-rank { font-size: 11px; font-weight: 800; letter-spacing: .7px; color: var(--primary); background: var(--primary-soft); border-radius: 6px; padding: 4px 8px; }
+.score-orb { width: 54px; height: 54px; border-radius: 50%; display: grid; place-items: center; background: conic-gradient(var(--emerald) calc(var(--score) * 1%), #e2e8f0 0); position: relative; flex-shrink: 0; }
+.score-orb::after { content: ""; position: absolute; inset: 4px; background: #fff; border-radius: 50%; }
+.score-orb span { position: relative; z-index: 1; font-size: 14px; font-weight: 800; color: var(--emerald); }
+.rec-title { margin: 13px 0 6px; font-size: 14px; font-weight: 750; line-height: 1.45; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; min-height: 40px; }
+.rec-shop { font-size: 11px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.rec-price-row { display: flex; align-items: baseline; gap: 10px; margin: 14px 0 10px; }
+.rec-price { font-size: 27px; font-weight: 820; letter-spacing: -.7px; color: #dc2626; }
+.rec-price small { font-size: 13px; margin-right: 1px; }
+.rec-old-price { color: var(--muted-2); font-size: 11px; text-decoration: line-through; }
+.rec-metrics { display: flex; gap: 12px; font-size: 11px; color: var(--ink-2); padding-bottom: 12px; border-bottom: 1px solid #f1f5f9; }
+.reason-list { list-style: none; padding: 0; margin: 11px 0 14px; font-size: 11.5px; color: var(--ink-2); flex: 1; }
+.reason-list li { position: relative; padding-left: 15px; margin-bottom: 6px; }
+.reason-list li::before { content: "✓"; position: absolute; left: 0; color: var(--emerald); font-weight: 800; }
+.rec-actions { display: flex; gap: 8px; }
+.rec-actions .btn { flex: 1; }
+
+/* Comparison & charts */
+.compare-presets { display: flex; gap: 7px; flex-wrap: wrap; }
+.compare-selection-bar { min-height: 38px; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 12px; }
+.selection-chip { display: inline-flex; align-items: center; gap: 7px; border: 1px solid var(--line); background: #fff; padding: 5px 9px; border-radius: 8px; font-size: 11px; max-width: 290px; box-shadow: 0 2px 6px rgba(15,23,42,.03); }
+.selection-chip i { width: 7px; height: 7px; border-radius: 50%; flex-shrink: 0; }
+.selection-chip span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.selection-chip button { border: 0; background: transparent; color: var(--muted); font-size: 15px; line-height: 1; padding: 0 2px; }
+.selection-hint { font-size: 11.5px; color: var(--muted); }
+.visual-grid { display: grid; grid-template-columns: .9fr 1.1fr; gap: 14px; margin-bottom: 14px; }
+.legend-mini { font-size: 10.5px; color: var(--muted); white-space: nowrap; display: flex; align-items: center; gap: 5px; }
+.legend-mini i { display: inline-block; width: 7px; height: 7px; border-radius: 50%; margin-left: 3px; }
+.dot-jd { background: var(--jd); } .dot-tb { background: var(--taobao); } .dot-pdd { background: var(--pdd); }
+.selected-counter { font-size: 11px; font-weight: 700; color: var(--primary); background: var(--primary-soft); border-radius: 6px; padding: 4px 8px; white-space: nowrap; }
+.chart-box { padding: 4px 12px 14px; min-height: 290px; position: relative; }
+.chart-box svg { width: 100%; height: auto; display: block; overflow: visible; }
+.chart-tooltip { position: fixed; z-index: 200; pointer-events: none; background: rgba(15,23,42,.96); color: #f8fafc; border-radius: 9px; padding: 9px 11px; font-size: 11px; line-height: 1.55; box-shadow: 0 10px 25px rgba(0,0,0,.2); max-width: 300px; display: none; }
+.scatter-point { cursor: pointer; transition: opacity .15s, stroke-width .15s; }
+.scatter-point:hover { stroke: #0f172a; stroke-width: 3px; }
+.empty-chart { min-height: 250px; display: flex; flex-direction: column; align-items: center; justify-content: center; color: var(--muted); text-align: center; font-size: 12px; padding: 25px; }
+.empty-chart strong { color: var(--ink-2); font-size: 14px; margin-bottom: 5px; }
+.comparison-matrix-card { overflow: hidden; }
+.comparison-matrix-card .table-scroll { padding: 0 18px 16px; }
+.matrix-table { min-width: 760px; }
+.matrix-table th, .matrix-table td { vertical-align: top; }
+.matrix-product-head { min-width: 200px; max-width: 270px; font-weight: 700; color: var(--ink); white-space: normal; line-height: 1.4; }
+.matrix-metric-col { width: 128px; color: var(--muted); font-weight: 600; background: #fafbfd; white-space: nowrap; }
+.best-cell { background: #ecfdf5 !important; }
+.best-price { color: #047857; font-weight: 800; }
+.mini-score-bar { width: 82px; height: 5px; background: #e2e8f0; border-radius: 4px; overflow: hidden; margin-top: 5px; }
+.mini-score-bar i { display: block; height: 100%; background: var(--emerald); border-radius: 4px; }
+
+/* Badges & table */
+.platform-tag { display: inline-flex; align-items: center; gap: 5px; font-size: 10.5px; font-weight: 700; padding: 3px 7px; border-radius: 6px; white-space: nowrap; }
+.platform-tag.jd { color: #b91c1c; background: #fef2f2; } .platform-tag.taobao { color: #c2410c; background: #fff7ed; } .platform-tag.pdd { color: #be123c; background: #fff1f2; }
+.badge { display: inline-block; font-size: 10px; font-weight: 650; line-height: 1.3; padding: 3px 6px; border-radius: 5px; margin: 1px 3px 1px 0; white-space: nowrap; }
+.badge-primary { background: var(--primary-soft); color: #1d4ed8; } .badge-green { background: var(--emerald-soft); color: #047857; } .badge-amber { background: var(--amber-soft); color: #b45309; } .badge-gray { background: #f1f5f9; color: #475569; }
+.rating-value { font-weight: 700; font-variant-numeric: tabular-nums; }
+.missing-value { color: var(--muted-2); font-size: 11px; }
+.sort-guarantee { font-size: 11.5px; color: #047857; background: var(--emerald-soft); padding: 6px 10px; border-radius: 8px; white-space: nowrap; }
+.items-card { overflow: hidden; }
+.filter-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 13px 16px; border-bottom: 1px solid var(--line); background: #fbfcfe; }
+.filter-bar label { display: flex; align-items: center; gap: 6px; font-size: 11px; color: var(--muted); }
+.filter-bar input, .filter-bar select { height: 34px; border: 1px solid var(--line); border-radius: 8px; background: #fff; color: var(--ink); padding: 0 10px; font-size: 12px; outline: none; }
+.filter-bar input:focus, .filter-bar select:focus { border-color: var(--primary); }
+.filter-bar label:not(.filter-search) { margin-right: 2px; }
+.filter-bar label:nth-last-of-type(1) input { width: 100px; }
+.filter-search { flex: 1; min-width: 190px; }
+.filter-search input { width: 100%; }
+.table-meta { padding: 9px 16px; font-size: 11px; color: var(--muted); display: flex; justify-content: space-between; border-bottom: 1px solid #f1f5f9; }
+.table-scroll { overflow-x: auto; }
+.items-table-wrap { max-height: 570px; overflow-y: auto; }
+.data-table { width: 100%; border-collapse: separate; border-spacing: 0; font-size: 12px; }
+.data-table th { position: sticky; top: 0; z-index: 2; background: #f8fafc; color: var(--muted); text-align: left; font-weight: 650; font-size: 11px; padding: 10px 10px; border-bottom: 1px solid var(--line); white-space: nowrap; }
+.data-table td { padding: 11px 10px; border-bottom: 1px solid #f1f5f9; vertical-align: middle; }
+.data-table tbody tr:hover td { background: #f8fbff; }
+.data-table tbody tr.is-selected td { background: #f2f7ff; }
+.data-table tbody tr:last-child td { border-bottom: 0; }
+.checkbox-col { width: 34px; text-align: center !important; padding-left: 14px !important; }
+.rank-col { width: 38px; color: var(--muted); }
+.num-col { text-align: right !important; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.action-col { text-align: right; white-space: nowrap; }
+.product-cell { min-width: 270px; max-width: 370px; }
+.product-name-line { display: flex; align-items: center; gap: 6px; }
+.product-title-link { font-weight: 650; color: var(--ink); text-decoration: none; display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 330px; }
+.product-title-link:hover { color: var(--primary); text-decoration: underline; }
+.product-shop-line { font-size: 10.5px; color: var(--muted); margin-top: 4px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.price-text { color: #dc2626; font-weight: 800; font-size: 14px; }
+.price-subnote { font-size: 10px; color: var(--muted); display: block; margin-top: 2px; }
+.score-cell { white-space: nowrap; }
+.score-number { font-weight: 800; color: var(--ink); font-variant-numeric: tabular-nums; }
+.row-actions { display: flex; justify-content: flex-end; gap: 4px; }
+.link-btn { display: inline-flex; align-items: center; justify-content: center; padding: 6px 8px; border-radius: 6px; font-size: 11px; color: var(--primary); text-decoration: none; background: #f8fafc; border: 1px solid var(--line); white-space: nowrap; }
+.link-btn:hover { background: var(--primary-soft); border-color: #bfdbfe; }
+.compare-toggle-btn { min-width: 48px; color: var(--ink-2); }
+.compare-toggle-btn.active { background: var(--primary); color: #fff; border-color: var(--primary); }
+.checkbox-col input { accent-color: var(--primary); width: 14px; height: 14px; cursor: pointer; }
+
+/* Trend */
+.trend-kind-badge { font-size: 11px; font-weight: 650; padding: 5px 10px; border-radius: 8px; background: var(--amber-soft); color: #92400e; white-space: nowrap; }
+.trend-kind-badge.live { background: var(--emerald-soft); color: #065f46; }
+.trend-card { padding-bottom: 4px; }
+.trend-toolbar { padding: 14px 18px 4px; display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px; }
+.trend-legend { display: flex; flex-wrap: wrap; gap: 7px; }
+.legend-btn { display: inline-flex; align-items: center; gap: 6px; font-size: 11px; color: var(--ink-2); background: #fff; border: 1px solid var(--line); padding: 5px 9px; border-radius: 7px; }
+.legend-btn i { width: 14px; height: 3px; border-radius: 2px; display: inline-block; background: var(--c); }
+.legend-btn[aria-pressed="false"] { opacity: .42; text-decoration: line-through; }
+.trend-median-toggle { font-size: 11px; color: var(--muted); }
+.trend-layout { display: grid; grid-template-columns: 1fr 235px; gap: 8px; align-items: stretch; }
+.trend-chart-box { min-height: 350px; padding-left: 6px; }
+.trend-insights { padding: 14px 16px 14px 4px; display: flex; flex-direction: column; gap: 9px; }
+.insight-tile { background: var(--surface-soft); border: 1px solid #eef2f7; border-radius: 10px; padding: 10px 12px; }
+.insight-tile span { display: block; font-size: 10.5px; color: var(--muted); }
+.insight-tile strong { display: block; font-size: 18px; margin-top: 2px; font-variant-numeric: tabular-nums; }
+.insight-tile small { display: block; font-size: 10px; color: var(--muted); margin-top: 2px; }
+.trend-note { margin: 2px 18px 14px; font-size: 11px; color: var(--muted); background: #f8fafc; padding: 9px 12px; border-radius: 8px; }
+
+/* Diagnostics */
+.diagnostic-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; margin-bottom: 14px; }
+.diagnostic-card { padding: 16px 18px; border-top: 3px solid var(--line-strong); }
+.diagnostic-card.ok, .diagnostic-card.demo { border-top-color: var(--emerald); }
+.diagnostic-card.partial, .diagnostic-card.anti_bot, .diagnostic-card.login_required { border-top-color: #f59e0b; }
+.diagnostic-card.network_error, .diagnostic-card.http_error, .diagnostic-card.parse_empty, .diagnostic-card.error, .diagnostic-card.missing_dependency { border-top-color: #ef4444; }
+.diag-head { display: flex; align-items: center; justify-content: space-between; }
+.diag-platform { display: flex; align-items: center; gap: 9px; font-weight: 750; }
+.status-pill { font-size: 10px; font-weight: 700; border-radius: 99px; padding: 3px 8px; background: #f1f5f9; color: #475569; }
+.status-pill.ok, .status-pill.demo { background: var(--emerald-soft); color: #047857; }
+.status-pill.partial, .status-pill.anti_bot, .status-pill.login_required { background: var(--amber-soft); color: #b45309; }
+.status-pill.network_error, .status-pill.http_error, .status-pill.parse_empty, .status-pill.error, .status-pill.missing_dependency { background: var(--red-soft); color: #b91c1c; }
+.diag-stats { display: flex; gap: 18px; margin: 13px 0 10px; }
+.diag-stats div span { display: block; font-size: 10px; color: var(--muted); } .diag-stats div strong { font-size: 15px; }
+.diag-message { font-size: 11.5px; color: var(--ink-2); line-height: 1.6; min-height: 38px; word-break: break-word; }
+.diag-foot { display: flex; justify-content: space-between; align-items: center; margin-top: 10px; font-size: 10.5px; color: var(--muted); }
+.two-col-cards { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+.compact-list { padding: 0 18px 16px; max-height: 290px; overflow-y: auto; }
+.removed-row { padding: 8px 0; border-bottom: 1px solid #f1f5f9; display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; font-size: 11px; }
+.removed-row:last-child { border-bottom: 0; }
+.removed-row strong { display: block; font-weight: 600; color: var(--ink-2); }
+.removed-row small { color: var(--red); font-size: 10.5px; }
+.removed-price { white-space: nowrap; font-family: var(--mono); color: var(--muted); }
+.notes-list { margin: 0; padding: 0 20px 18px 35px; color: var(--ink-2); font-size: 12px; }
+.notes-list li { margin-bottom: 8px; padding-left: 2px; }
+
+/* Architecture */
+.architecture-section { padding-bottom: 46px; }
+.arch-flow { display: grid; grid-template-columns: 1fr auto 1fr auto 1fr auto 1fr auto 1fr; align-items: stretch; gap: 7px; margin-bottom: 16px; }
+.arch-node { background: #fff; border: 1px solid var(--line); border-radius: 13px; padding: 15px 14px; box-shadow: var(--shadow); min-width: 0; }
+.arch-node.accent-node { border-color: #bfdbfe; background: linear-gradient(150deg, #fff, #f5f9ff); }
+.arch-index { font-family: var(--mono); font-size: 10px; font-weight: 700; color: var(--primary); background: var(--primary-soft); padding: 2px 6px; border-radius: 4px; }
+.arch-node strong { display: block; font-size: 13px; margin-top: 9px; }
+.arch-node small { display: block; font-size: 10px; color: var(--muted); margin-top: 4px; word-break: break-word; }
+.arch-node p { font-size: 11px; color: var(--ink-2); margin: 9px 0 0; line-height: 1.55; }
+.arch-arrow { align-self: center; color: #94a3b8; font-size: 17px; }
+.wide-card { overflow: hidden; }
+.arch-tabs { display: flex; gap: 6px; padding: 0 20px 12px; border-bottom: 1px solid var(--line); flex-wrap: wrap; }
+.arch-tabs button { border: 1px solid var(--line); background: #fff; color: var(--muted); border-radius: 8px; padding: 7px 12px; font-size: 12px; font-weight: 650; }
+.arch-tabs button.active { background: var(--navy); color: #fff; border-color: var(--navy); }
+.arch-panel { padding: 20px; }
+.arch-panel h4 { margin: 0 0 10px; font-size: 13.5px; }
+.code-explain-grid, .visual-plan-grid, .run-guide-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 22px; }
+.code-block { margin: 0; background: #0f172a; color: #e2e8f0; padding: 15px 16px; border-radius: 10px; font-size: 11px; line-height: 1.65; overflow-x: auto; white-space: pre; }
+.small-muted { color: var(--muted); font-size: 11.5px; line-height: 1.7; margin: 10px 0 0; }
+.field-map-list { display: flex; flex-direction: column; gap: 9px; }
+.field-map-list h4 { margin-bottom: 1px; }
+.platform-map-item { border: 1px solid var(--line); border-left-width: 3px; border-radius: 9px; padding: 10px 12px; background: #fbfcfe; }
+.platform-map-item.jd-border { border-left-color: var(--jd); } .platform-map-item.tb-border { border-left-color: var(--taobao); } .platform-map-item.pdd-border { border-left-color: var(--pdd); }
+.platform-map-item strong { font-size: 12px; } .platform-map-item p { margin: 4px 0; font-size: 11px; color: var(--ink-2); } .platform-map-item small { font-size: 10px; color: var(--muted); }
+.formula-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 12px; }
+.formula-card { border: 1px solid var(--line); border-radius: 11px; padding: 14px 16px; }
+.formula-card > span { font-size: 10px; font-weight: 750; color: var(--primary); letter-spacing: .4px; }
+.formula-card strong { display: block; margin-top: 5px; font-size: 14px; }
+.formula-card p { margin: 7px 0 0; font-size: 12px; color: var(--ink-2); line-height: 1.65; }
+.highlight-formula { border-color: #bfdbfe; background: #f8fbff; }
+.boundary-callout { margin-top: 12px; background: var(--amber-soft); color: #78350f; border: 1px solid #fde68a; border-radius: 10px; padding: 11px 14px; font-size: 11.5px; }
+.boundary-callout strong { display: block; margin-bottom: 3px; }
+.plan-list { margin: 0; padding-left: 18px; font-size: 12px; color: var(--ink-2); }
+.plan-list li { margin-bottom: 10px; }
+
+/* Footer & Toast */
+.footer { background: #0b1324; color: #94a3b8; padding: 24px 0; font-size: 11px; }
+.footer-inner { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 10px; }
+.footer strong { color: #e2e8f0; }
+.toast-region { position: fixed; right: 20px; bottom: 20px; z-index: 500; display: flex; flex-direction: column; gap: 8px; max-width: min(420px, calc(100vw - 40px)); pointer-events: none; }
+.toast { background: #0f172a; color: #f8fafc; padding: 11px 14px; border-radius: 10px; font-size: 12px; box-shadow: 0 12px 30px rgba(15,23,42,.25); animation: toastIn .2s ease-out; pointer-events: auto; border-left: 4px solid #60a5fa; }
+.toast.warn { border-left-color: #f59e0b; } .toast.error { border-left-color: #ef4444; } .toast.success { border-left-color: #10b981; }
+@keyframes toastIn { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: translateY(0); } }
+
+/* Grid/flex min-content containment: wide code blocks and tables scroll inside their own cards. */
+.container, .section-block, .card, .collector-card, .hero-grid > *, .collector-main-row > *,
+.collector-sub-row > *, .visual-grid > *, .two-col-cards > *, .trend-layout > *,
+.code-explain-grid > *, .visual-plan-grid > *, .run-guide-grid > *, .formula-grid > *,
+.example-grid > *, .json-grid > *, .comparison-matrix-card .table-scroll { min-width: 0; max-width: 100%; }
+pre, .code-block { max-width: 100%; }
+.code-explain-grid, .visual-plan-grid, .run-guide-grid, .formula-grid, .example-grid, .json-grid,
+.visual-grid, .two-col-cards { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+
+/* Responsive */
+@media (max-width: 1120px) {
+  .main-nav { display: none; }
+  .collector-main-row { grid-template-columns: 1fr 1.2fr; }
+  .submit-field { grid-column: span 2; }
+  .submit-field .field-label { display: none; }
+  .btn-run { width: 100%; }
+  .kpi-grid { grid-template-columns: repeat(3, 1fr); }
+  .kpi-card:nth-child(n+4) { grid-column: span 1; }
+  .arch-flow { grid-template-columns: repeat(5, 1fr); gap: 10px; }
+  .arch-arrow { display: none; }
+  .arch-node p { font-size: 10.5px; }
+}
+@media (max-width: 920px) {
+  .hero-grid { grid-template-columns: 1fr; gap: 28px; }
+  .terminal-card { max-width: 680px; }
+  .collector-sub-row { flex-wrap: wrap; }
+  .advanced-settings { margin-left: 0; }
+  .advanced-grid { left: 0; right: auto; width: min(640px, calc(100vw - 60px)); }
+  .reset-sample-btn { margin-left: auto; }
+  .recommendation-grid, .diagnostic-grid { grid-template-columns: 1fr; }
+  .recommendation-grid { gap: 11px; }
+  .visual-grid, .example-grid, .json-grid, .two-col-cards, .code-explain-grid, .visual-plan-grid, .run-guide-grid { grid-template-columns: minmax(0, 1fr); }
+  .trend-layout { grid-template-columns: minmax(0, 1fr); }
+  .trend-insights { display: grid; grid-template-columns: repeat(3, 1fr); padding: 0 16px 12px; }
+  .arch-flow { grid-template-columns: 1fr; }
+  .arch-node { display: grid; grid-template-columns: auto 1fr; column-gap: 10px; align-items: center; }
+  .arch-node strong { margin-top: 0; }
+  .arch-node small, .arch-node p { grid-column: 2; }
+}
+@media (max-width: 680px) {
+  .container { width: min(100% - 24px, 1240px); }
+  .topbar-inner { min-height: 58px; }
+  .brand em, .server-state, .btn-ghost-dark { display: none; }
+  .hero { padding: 32px 0 80px; }
+  .hero h1 { font-size: 31px; }
+  .collector-card { padding: 17px 14px 14px; }
+  .collector-main-row { grid-template-columns: 1fr; gap: 13px; }
+  .submit-field { grid-column: auto; }
+  .platform-options { height: auto; flex-wrap: wrap; }
+  .platform-chip { height: 42px; min-width: 29%; }
+  .mode-switch { flex-direction: column; align-items: stretch; width: 100%; gap: 2px; }
+  .advanced-grid { grid-template-columns: minmax(0, 1fr); width: calc(100vw - 52px); }
+  .advanced-grid .checkbox-inline { grid-column: span 1; }
+  .reset-sample-btn { margin-left: 0; }
+  .kpi-grid { grid-template-columns: repeat(2, 1fr); gap: 10px; }
+  .kpi-card:last-child { grid-column: span 2; }
+  .kpi-value { font-size: 24px; }
+  .platform-strip { grid-template-columns: 1fr; }
+  .pipeline-steps { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .pipeline-step:nth-child(2)::after { display: none; }
+  .section-heading { align-items: flex-start; flex-direction: column; gap: 10px; }
+  .section-heading h2 { font-size: 20px; }
+  .run-context-bar { align-items: flex-start; flex-direction: column; gap: 5px; }
+  .trend-insights { grid-template-columns: 1fr 1fr; }
+  .formula-grid { grid-template-columns: minmax(0, 1fr); }
+  .arch-panel { padding: 14px; }
+  .arch-tabs { padding: 0 14px 12px; }
+  .selection-chip { max-width: 100%; }
+  .segmented-tabs { width: 100%; }
+  .segmented-tabs button { flex: 1; padding: 7px 6px; font-size: 11px; }
+  .terminal-card pre { font-size: 10px; padding: 15px; }
+}
+</style>
+  
+</head>
+<body>
+  <a class="skip-link" href="#mainContent">跳到主要内容</a>
+  <header class="topbar">
+    <div class="container topbar-inner">
+      <a class="brand" href="#top" aria-label="PriceLens 首页">
+        <span class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 32 32" width="28" height="28"><path d="M7 22.5 13.2 16l4.4 3.6L25 10" fill="none" stroke="currentColor" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"/><circle cx="25" cy="10" r="3.5" fill="#34d399"/><path d="M7 6.5h18v19H7z" fill="none" stroke="currentColor" stroke-opacity=".35" stroke-width="1.5" rx="3"/></svg>
+        </span>
+        <span>PriceLens <em>比价雷达</em></span>
+      </a>
+      <nav class="main-nav" aria-label="主导航">
+        <a href="#overview">总览</a>
+        <a href="#example">数据示例</a>
+        <a href="#compare">横向对比</a>
+        <a href="#trend">价格趋势</a>
+        <a href="#diagnostics">采集诊断</a>
+        <a href="#architecture">架构方案</a>
+      </nav>
+      <div class="topbar-actions">
+        <span class="server-state" id="serverState"><i></i><span>本地分析引擎就绪</span></span>
+        <div class="export-group">
+          <button type="button" class="btn btn-ghost-dark btn-sm" id="downloadJsonBtn">下载 JSON</button>
+          <button type="button" class="btn btn-light btn-sm" id="downloadCsvBtn">导出 CSV</button>
+        </div>
+      </div>
+    </div>
+  </header>
+
+  <main id="mainContent">
+    <section class="hero" id="top">
+      <div class="container hero-grid">
+        <div class="hero-copy">
+          <div class="eyebrow"><span class="eyebrow-dot"></span> 京东 · 淘宝 / 天猫 · 拼多多　批量采集与可解释对比</div>
+          <h1>把分散的报价，<br>变成<span>可解释的购买决策</span></h1>
+          <p>从平台适配、字段标准化、同源去重，到性价比评分与历史价格曲线，一条命令完成；网页输入关键词即可现场运行。</p>
+          <div class="hero-tags">
+            <span>价格升序</span><span>原始值可追溯</span><span>SQLite 历史快照</span><span>无 CDN 依赖图表</span>
+          </div>
+        </div>
+        <div class="terminal-card" aria-label="命令行快速开始示例">
+          <div class="terminal-head"><span class="term-dots"><i></i><i></i><i></i></span><span>Terminal · CLI</span><button type="button" class="copy-cmd" data-copy="python3 price_tool.py &quot;无线降噪耳机&quot; --mode demo">复制命令</button></div>
+          <pre><code><span class="term-muted"># 立即可运行的离线演示（含清洗、对比、趋势）</span>
+<span class="term-prompt">$</span> python3 price_tool.py <span class="term-str">"无线降噪耳机"</span> --mode demo
+
+<span class="term-ok">✓</span> 原始 42 条 → 去重/清洗后 33 条
+<span class="term-ok">✓</span> 性价比评分、趋势图、CSV / JSON 已生成
+
+<span class="term-muted"># 启动交互网页（打开 http://127.0.0.1:8000）</span>
+<span class="term-prompt">$</span> python3 price_tool.py serve --port 8000</code></pre>
+        </div>
+      </div>
+    </section>
+
+    <div class="container collector-wrap">
+      <form class="collector-card" id="collectForm">
+        <div class="collector-main-row">
+          <div class="keyword-field">
+            <label for="keywordInput">商品关键词</label>
+            <div class="search-input-shell">
+              <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><circle cx="10.8" cy="10.8" r="6.8" fill="none" stroke="currentColor" stroke-width="2"/><path d="m16 16 4.2 4.2" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+              <input id="keywordInput" name="keyword" type="search" maxlength="60" value="无线降噪耳机" placeholder="例如：无线降噪耳机、机械键盘 87键、空气炸锅" autocomplete="off" required>
+              <button type="button" class="clear-input" id="clearKeywordBtn" aria-label="清空关键词">×</button>
+            </div>
+          </div>
+          <div class="platform-field">
+            <span class="field-label">采集平台（至少 1 个）</span>
+            <div class="platform-options" role="group" aria-label="选择平台">
+              <label class="platform-chip jd-chip"><input type="checkbox" name="platforms" value="jd" checked><span class="platform-logo">JD</span><span>京东</span><b>✓</b></label>
+              <label class="platform-chip tb-chip"><input type="checkbox" name="platforms" value="taobao" checked><span class="platform-logo">淘</span><span>淘宝/天猫</span><b>✓</b></label>
+              <label class="platform-chip pdd-chip"><input type="checkbox" name="platforms" value="pdd" checked><span class="platform-logo">拼</span><span>拼多多</span><b>✓</b></label>
+            </div>
+          </div>
+          <div class="submit-field">
+            <span class="field-label">&nbsp;</span>
+            <button type="submit" class="btn btn-primary btn-run" id="runBtn">
+              <span class="run-icon" aria-hidden="true">↗</span>
+              <span id="runBtnText">运行采集对比</span>
+              <kbd>Enter</kbd>
+            </button>
+          </div>
+        </div>
+
+        <div class="collector-sub-row">
+          <div class="mode-switch" role="radiogroup" aria-label="数据来源模式">
+            <label class="mode-option">
+              <input type="radio" name="mode" value="demo" checked>
+              <span class="mode-dot demo-dot"></span>
+              <span><strong>演示样本模式</strong><small>确定性模拟数据 · 秒级出结果</small></span>
+            </label>
+            <label class="mode-option">
+              <input type="radio" name="mode" value="live">
+              <span class="mode-dot live-dot"></span>
+              <span><strong>实时平台采集</strong><small>访问真实平台 · 绝不演示兜底</small></span>
+            </label>
+          </div>
+          <details class="advanced-settings" id="advancedSettings">
+            <summary>高级采集参数 <span class="summary-chevron">⌄</span></summary>
+            <div class="advanced-grid">
+              <label>采集通道
+                <select id="transportSelect">
+                  <option value="http">HTTP 直连解析（轻量快速）</option>
+                  <option value="browser">Playwright 浏览器（异步渲染/接口 JSON）</option>
+                </select>
+              </label>
+              <label>每平台原始上限
+                <select id="limitSelect">
+                  <option value="8">8 条 / 平台</option>
+                  <option value="12">12 条 / 平台</option>
+                  <option value="14" selected>14 条 / 平台</option>
+                  <option value="20">20 条 / 平台</option>
+                  <option value="30">30 条 / 平台</option>
+                  <option value="50">50 条 / 平台</option>
+                </select>
+              </label>
+              <label>最大页数
+                <select id="pagesSelect">
+                  <option value="1">1 页</option>
+                  <option value="2" selected>2 页</option>
+                  <option value="3">3 页</option>
+                  <option value="5">5 页（仅实时）</option>
+                </select>
+              </label>
+              <label>单请求超时（秒）
+                <select id="timeoutSelect">
+                  <option value="8">8 秒</option>
+                  <option value="12" selected>12 秒</option>
+                  <option value="20">20 秒</option>
+                  <option value="30">30 秒</option>
+                </select>
+              </label>
+              <label class="checkbox-inline" title="仅实时 HTTP 模式对京东最多补查 8 个商品详情页">
+                <input type="checkbox" id="enrichCheckbox"> 补充京东店铺评分（较慢）
+              </label>
+            </div>
+          </details>
+          <button type="button" class="btn btn-secondary btn-sm reset-sample-btn" id="resetSampleBtn">恢复初始示例</button>
+        </div>
+
+        <div class="run-progress" id="runProgress" hidden>
+          <div class="progress-track"><span></span></div>
+          <div class="progress-copy"><strong id="progressStage">正在启动任务…</strong><span id="progressTimer">0.0s</span></div>
+        </div>
+      </form>
+
+      <div class="source-banner" id="sourceBanner" role="status" aria-live="polite"></div>
+      <div class="live-help-banner" id="liveHelpBanner" hidden>
+        <div>
+          <strong>实时采集提示：不绕过验证码，也不伪造登录态</strong>
+          <p>HTTP 直连最易受登录墙与异步页面影响。若返回 <code>login_required</code> / <code>anti_bot</code>，可在本地配置环境变量 Cookie（<code>PRICE_SCOUT_JD_COOKIE</code>、<code>PRICE_SCOUT_TAOBAO_COOKIE</code>、<code>PRICE_SCOUT_PDD_COOKIE</code>），或安装 Playwright 后切换浏览器通道并配置 <code>PRICE_SCOUT_STORAGE_STATE</code>。请遵守平台服务条款与 robots 规则。</p>
+        </div>
+      </div>
+    </div>
+
+    <div class="container">
+      <section class="section-block overview-section" id="overview" aria-labelledby="overviewTitle">
+        <div class="run-context-bar">
+          <div class="run-context-left">
+            <span class="context-label">当前报告</span>
+            <strong id="contextKeyword">无线降噪耳机</strong>
+            <span class="mode-badge" id="contextModeBadge">演示数据</span>
+            <span class="context-time" id="contextTime"></span>
+          </div>
+          <div class="run-context-right" id="contextRight"></div>
+        </div>
+        <h2 id="overviewTitle" class="sr-only">结果总览</h2>
+        <div class="kpi-grid" id="kpiGrid"></div>
+        <div class="platform-strip" id="platformStrip"></div>
+      </section>
+
+      <section class="section-block" id="example" aria-labelledby="exampleTitle">
+        <div class="section-heading">
+          <div>
+            <div class="section-kicker">INPUT → OUTPUT · 内置示例与现场运行同步更新</div>
+            <h2 id="exampleTitle">数据示例与对应处理结果</h2>
+            <p>左侧是未经处理的采集候选（含区间/券后价格、跨页重复、异常价格、推广位与追踪参数），右侧是经过同一清洗管线的真实输出。</p>
+          </div>
+          <span class="section-badge" id="exampleBadge">首屏预置结果</span>
+        </div>
+
+        <div class="pipeline-steps" id="pipelineSteps"></div>
+
+        <div class="card example-card">
+          <div class="card-toolbar wrap-toolbar">
+            <div class="segmented-tabs" id="exampleViewTabs" role="tablist" aria-label="示例查看方式">
+              <button type="button" role="tab" aria-selected="true" data-example-view="paired">并排预览</button>
+              <button type="button" role="tab" aria-selected="false" data-example-view="raw">只看原始输入</button>
+              <button type="button" role="tab" aria-selected="false" data-example-view="clean">只看清洗输出</button>
+              <button type="button" role="tab" aria-selected="false" data-example-view="json">字段级 JSON 对照</button>
+            </div>
+            <div class="example-actions" id="jsonScenarioBar" hidden>
+              <label class="inline-select-label">对照场景
+                <select id="jsonScenarioSelect">
+                  <option value="duplicate">同源跨页重复 → 合并为一条</option>
+                  <option value="normal">原始字段 → 标准化字段</option>
+                  <option value="invalid">异常价格 / 推广记录 → 剔除原因</option>
+                </select>
+              </label>
+            </div>
+          </div>
+          <div class="example-body" id="exampleContent"></div>
+        </div>
+      </section>
+
+      <section class="section-block" id="recommendations" aria-labelledby="recTitle">
+        <div class="section-heading compact-heading">
+          <div>
+            <div class="section-kicker">VALUE FOR MONEY</div>
+            <h2 id="recTitle">性价比推荐 Top 3</h2>
+            <p>综合到手价、店铺评分与 log 压缩后的销量/评价热度；每条理由均来自当前样本。</p>
+          </div>
+          <a href="#scoreModelCard" class="text-link">查看评分公式与边界 →</a>
+        </div>
+        <div class="recommendation-grid" id="recommendationGrid"></div>
+      </section>
+
+      <section class="section-block" id="compare" aria-labelledby="compareTitle">
+        <div class="section-heading">
+          <div>
+            <div class="section-kicker">SIDE-BY-SIDE</div>
+            <h2 id="compareTitle">商品横向对比</h2>
+            <p>默认选取各平台最低价商品并排比较；也可勾选任意 2–4 件商品，观察价格、热度、评分与性价比的取舍。</p>
+          </div>
+          <div class="compare-presets">
+            <button type="button" class="btn btn-secondary btn-sm" id="presetPlatformMinBtn">各平台最低价</button>
+            <button type="button" class="btn btn-secondary btn-sm" id="presetTopScoreBtn">性价比 Top 3</button>
+            <button type="button" class="btn btn-ghost btn-sm" id="clearCompareBtn">清空</button>
+          </div>
+        </div>
+
+        <div class="compare-selection-bar" id="compareSelectionBar"></div>
+        <div class="visual-grid">
+          <div class="card chart-card">
+            <div class="card-head">
+              <div><h3>价格 × 性价比象限</h3><p>越靠左、越靠上越占优；点击圆点可加入/移出对比</p></div>
+              <span class="legend-mini"><i class="dot-jd"></i>京东 <i class="dot-tb"></i>淘天 <i class="dot-pdd"></i>拼多多</span>
+            </div>
+            <div class="chart-box scatter-box" id="scatterChart"></div>
+          </div>
+          <div class="card chart-card">
+            <div class="card-head">
+              <div><h3>已选商品价格横条对比</h3><p>横条长度按当前已选商品最高价缩放，仅用于视觉比较</p></div>
+              <span class="selected-counter" id="selectedCounter">已选 0/4</span>
+            </div>
+            <div class="chart-box" id="comparePriceChart"></div>
+          </div>
+        </div>
+
+        <div class="card comparison-matrix-card">
+          <div class="card-head">
+            <div><h3>参数并排矩阵</h3><p>缺失值明确显示“暂无”，避免把缺失当作低分</p></div>
+          </div>
+          <div class="table-scroll" id="compareMatrix"></div>
+        </div>
+      </section>
+
+      <section class="section-block" id="items" aria-labelledby="itemsTitle">
+        <div class="section-heading compact-heading">
+          <div>
+            <div class="section-kicker">SORTED OFFERS</div>
+            <h2 id="itemsTitle">全部有效报价明细</h2>
+            <p>默认按价格从低到高排列；筛选只改变当前展示，不改变历史库与统计样本。</p>
+          </div>
+          <span class="sort-guarantee">↕ 默认：价格从低到高</span>
+        </div>
+        <div class="card items-card">
+          <div class="filter-bar">
+            <label class="filter-search"><span class="sr-only">筛选标题或店铺</span><input type="search" id="filterQuery" placeholder="筛选商品名 / 店铺名…"></label>
+            <label><span>平台</span><select id="filterPlatform"><option value="all">全部平台</option><option value="jd">京东</option><option value="taobao">淘宝/天猫</option><option value="pdd">拼多多</option></select></label>
+            <label><span>标签</span><select id="filterBadge"><option value="all">全部标签</option><option value="性价比首选">性价比首选</option><option value="当前最低价">当前最低价</option><option value="热销高口碑">热销高口碑</option><option value="平台性价比优选">平台性价比优选</option></select></label>
+            <label><span>最高价格</span><input type="number" id="filterMaxPrice" min="0" step="10" placeholder="不限"></label>
+            <label><span>排序</span><select id="filterSort"><option value="price_asc">价格：低到高（默认）</option><option value="price_desc">价格：高到低</option><option value="score_desc">性价比：高到低</option><option value="sales_desc">销量/评价：高到低</option><option value="rating_desc">店铺评分：高到低</option></select></label>
+            <button type="button" class="btn btn-ghost btn-sm" id="resetFiltersBtn">重置筛选</button>
+          </div>
+          <div class="table-meta" id="tableMeta"></div>
+          <div class="table-scroll items-table-wrap">
+            <table class="data-table items-table">
+              <thead>
+                <tr>
+                  <th class="checkbox-col"><span class="sr-only">选择</span></th>
+                  <th class="rank-col">#</th>
+                  <th>商品与店铺</th>
+                  <th>平台</th>
+                  <th class="num-col">价格</th>
+                  <th>销量 / 评价口径</th>
+                  <th class="num-col">店铺评分</th>
+                  <th>性价比</th>
+                  <th>标注</th>
+                  <th class="action-col">操作</th>
+                </tr>
+              </thead>
+              <tbody id="itemsBody"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <section class="section-block" id="trend" aria-labelledby="trendTitle">
+        <div class="section-heading">
+          <div>
+            <div class="section-kicker">PRICE HISTORY</div>
+            <h2 id="trendTitle">价格趋势图表</h2>
+            <p>按“天 + 商品”保留当天最新观测，再汇总各平台每日最低价与整体中位价；断点不做插值伪造。</p>
+          </div>
+          <span class="trend-kind-badge" id="trendKindBadge"></span>
+        </div>
+        <div class="card trend-card">
+          <div class="trend-toolbar">
+            <div class="trend-legend" id="trendLegend"></div>
+            <label class="checkbox-inline trend-median-toggle"><input type="checkbox" id="trendMedianToggle" checked> 显示整体中位价虚线</label>
+          </div>
+          <div class="trend-layout">
+            <div class="chart-box trend-chart-box" id="trendChart"></div>
+            <aside class="trend-insights" id="trendInsights"></aside>
+          </div>
+          <div class="trend-note" id="trendNote"></div>
+        </div>
+      </section>
+
+      <section class="section-block" id="diagnostics" aria-labelledby="diagnosticsTitle">
+        <div class="section-heading compact-heading">
+          <div>
+            <div class="section-kicker">OBSERVABILITY & DATA QUALITY</div>
+            <h2 id="diagnosticsTitle">采集诊断与清洗证据</h2>
+            <p>逐平台状态、失败原因、耗时、请求数以及被剔除/去重样例全部可见，方便定位反爬或解析器问题。</p>
+          </div>
+        </div>
+        <div class="diagnostic-grid" id="diagnosticGrid"></div>
+        <div class="two-col-cards">
+          <div class="card quality-card">
+            <div class="card-head"><div><h3>被拦截记录样例（最多展示 15 条）</h3><p>价格缺失/异常或为推广位时整条剔除，保留原因供复核</p></div></div>
+            <div id="removedExamples" class="compact-list"></div>
+          </div>
+          <div class="card notes-card">
+            <div class="card-head"><div><h3>口径与合规说明</h3><p>结果解读前请核对以下边界</p></div></div>
+            <ul class="notes-list" id="methodNotes"></ul>
+          </div>
+        </div>
+      </section>
+
+      <section class="section-block architecture-section" id="architecture" aria-labelledby="architectureTitle">
+        <div class="section-heading">
+          <div>
+            <div class="section-kicker">SYSTEM ARCHITECTURE</div>
+            <h2 id="architectureTitle">整体架构、核心采集逻辑与可视化方案</h2>
+            <p>分层解耦：平台页面结构变化只影响对应 Adapter，清洗、评分、历史存储、CLI 与网页共享同一领域模型。</p>
+          </div>
+          <span class="section-badge neutral-badge">Python · SQLite · 原生 SVG</span>
+        </div>
+
+        <div class="arch-flow" aria-label="系统数据流架构图">
+          <div class="arch-node">
+            <span class="arch-index">01</span><strong>输入与任务编排</strong>
+            <small>关键词 · 平台集合 · 页数/上限 · HTTP/Browser</small>
+            <p>参数校验、线程池并发、并发闸门、超时与请求预算</p>
+          </div>
+          <div class="arch-arrow" aria-hidden="true">→</div>
+          <div class="arch-node accent-node">
+            <span class="arch-index">02</span><strong>平台适配层 Adapters</strong>
+            <small>JDAdapter · TaobaoAdapter · PDDAdapter</small>
+            <p>DOM 选择器 + 内嵌 JSON + 网络响应 JSON；限速/重试/风控识别</p>
+          </div>
+          <div class="arch-arrow" aria-hidden="true">→</div>
+          <div class="arch-node">
+            <span class="arch-index">03</span><strong>清洗与标准化</strong>
+            <small>RawItem → Product</small>
+            <p>价格/销量/评分解析、推广与异常隔离、同源合并、价格升序</p>
+          </div>
+          <div class="arch-arrow" aria-hidden="true">→</div>
+          <div class="arch-node accent-node">
+            <span class="arch-index">04</span><strong>分析与历史层</strong>
+            <small>Value Score · SQLite Snapshot</small>
+            <p>中位数/分位数、性价比模型、标签推荐理由、按天历史聚合</p>
+          </div>
+          <div class="arch-arrow" aria-hidden="true">→</div>
+          <div class="arch-node">
+            <span class="arch-index">05</span><strong>交付与呈现层</strong>
+            <small>CLI · HTTP API · Web UI</small>
+            <p>终端表格、CSV/JSON、独立 HTML、对比矩阵与 SVG 交互图表</p>
+          </div>
+        </div>
+
+        <div class="arch-detail-grid">
+          <article class="card arch-detail-card wide-card">
+            <div class="card-head"><div><h3>数据获取核心逻辑</h3><p>真实页面解析与浏览器网络响应拦截双通道，所有来源显式标注</p></div></div>
+            <div class="arch-tabs" role="tablist" aria-label="架构详情切换">
+              <button type="button" class="active" data-arch-tab="fetch" role="tab" aria-selected="true">平台获取策略</button>
+              <button type="button" data-arch-tab="pipeline" role="tab" aria-selected="false">清洗与推荐算法</button>
+              <button type="button" data-arch-tab="visual" role="tab" aria-selected="false">数据可视化方案</button>
+              <button type="button" data-arch-tab="run" role="tab" aria-selected="false">运行与扩展指南</button>
+            </div>
+
+            <div class="arch-panel" data-arch-panel="fetch">
+              <div class="code-explain-grid">
+                <div>
+                  <h4>统一适配器契约</h4>
+                  <pre class="code-block"><code>class BaseAdapter(ABC):
+    def build_search_url(keyword, page) -> str: ...
+    def parse_html(html, source_page) -> list[RawItem]: ...
+    def fetch(keyword, pages, limit, transport):
+        # HTTP: 请求 → 状态码/跳转/风控识别 → 重试与退避
+        # Browser: Playwright 渲染 + 捕获真实 search/list JSON
+        # 解析优先级：语义 DOM → script 内嵌 JSON → 接口 JSON
+        # 输出 RawItem（保留原始字段）或结构化 CollectorError</code></pre>
+                  <p class="small-muted">浏览器通道只捕获用户正常访问页面时浏览器自身收到的 JSON 响应，不逆向伪造签名参数（如 anti-content / mtop token）。遇到登录墙或滑块验证时停止并给出诊断。</p>
+                </div>
+                <div class="field-map-list">
+                  <h4>三平台字段与难点映射</h4>
+                  <div class="platform-map-item jd-border">
+                    <strong>京东 <code>jd</code></strong>
+                    <p>搜索页 <code>li[data-sku]</code>；缺失价格按 SKU 批量请求 <code>p.3.cn/prices/mgets</code>。公开搜索页销量位通常是“累计评价”，单独标记口径；详情补查店铺评分可开关。</p>
+                    <small>URL：<code>item.jd.com/{sku}.html</code> · Cookie：京东登录 Cookie</small>
+                  </div>
+                  <div class="platform-map-item tb-border">
+                    <strong>淘宝 / 天猫 <code>taobao</code></strong>
+                    <p>优先商品详情锚点定位卡片；同时解析 <code>__INIT_DATA__</code>、<code>g_page_config</code> 等内嵌 JSON，兼容 title / raw_title、view_price、realSales、nick、dsr。</p>
+                    <small>常见阻塞：登录跳转、异步接口 token · URL：保留 <code>id</code></small>
+                  </div>
+                  <div class="platform-map-item pdd-border">
+                    <strong>拼多多 <code>pdd</code></strong>
+                    <p>解析 <code>window.rawData</code> / 搜索接口 JSON 中的 goods_id、goods_name、min_group_price、sales_tip、mall_name；接口整数分价格显式除以 100。</p>
+                    <small>常见阻塞：anti-content 风控 · URL：<code>goods.html?goods_id=</code></small>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div class="arch-panel" data-arch-panel="pipeline" hidden id="scoreModelCard">
+              <div class="formula-grid">
+                <div class="formula-card"><span>01 · 合法性校验</span><strong>先保留原始证据，再判字段有效性</strong><p>价格仅接受 0 &lt; p ≤ 10,000,000，优先识别“券后/到手价”；销量识别“万 / w / 千”及“已拼 / 人付款”；评分拒绝百分制好评率并限制在 (0, 5]。</p></div>
+                <div class="formula-card"><span>02 · 规范化与 URL</span><strong>NFKC + 去标签 + 去零宽字符</strong><p>追踪参数（utm_*、spm、scm 等）剥离，URL 碎片移除；京东/淘宝/拼多多链接按商品 ID 生成稳定规范地址。</p></div>
+                <div class="formula-card"><span>03 · 同源去重</span><strong>(platform, item_id) 主键合并</strong><p>跨页重复合并缺失字段，报价冲突取较低观测价并记质量备注；无 ID 时使用规范化 URL 或标题+店铺摘要。跨平台与跨店铺报价不合并。</p></div>
+                <div class="formula-card highlight-formula"><span>04 · 性价比模型</span><strong>S = 100 × Σ(wᵢ·cᵢ) / Σwᵢ</strong><p>基础权重：逆向价格 Min-Max 55% + 店铺评分 Min-Max 25% + log(1+销量/热度) Min-Max 20%。整维缺失移除该权重；单条缺失用该维中位归一值填补，展示字段仍为空。</p></div>
+              </div>
+              <div class="boundary-callout"><strong>为什么不直接横向比较所有“耳机”的分数？</strong>性价比分数只在当前关键词样本内有相对意义。入耳式与头戴式、不同容量/型号、单件与套装的规格差异无法从价格标签自动消除，因此推荐理由同时展示价格优势、评分/热度与跳转链接，最终购买前应核对规格与券后结算价。</div>
+            </div>
+
+            <div class="arch-panel" data-arch-panel="visual" hidden>
+              <div class="visual-plan-grid">
+                <div><h4>图形编码与交互</h4><ul class="plan-list"><li><strong>价格横条图</strong>：长度编码已选商品价格，颜色编码平台，适合精确比较少量候选。</li><li><strong>价格 × 性价比散点</strong>：X 轴价格、Y 轴性价比分数、半径轻微反映口碑完整度，中位线划分象限；支持悬停提示与点击联动表格勾选。</li><li><strong>价格趋势线</strong>：每条平台线编码“每日最低价”，虚线为整体样本中位价；缺失日期拆分为独立线段，不跨空值连线。</li></ul></div>
+                <div><h4>工程实现与可读性</h4><ul class="plan-list"><li><strong>零外部依赖</strong>：原生 SVG + CSS + JavaScript 计算 nice ticks、留白边距和坐标映射，离线 / 内网 / 静态导出文件均可渲染。</li><li><strong>可解释与可访问</strong>：图例可开关、十字准星浮层显示同日期全平台值、SVG <code>&lt;title&gt;</code> 辅助提示；下方保留可排序数据表，不只靠颜色传递状态。</li><li><strong>数据诚信</strong>：演示历史用独立 kind 写入并标注“模拟历史点位”；实时模式只读取真实运行快照，不用演示历史填充空曲线。</li></ul></div>
+              </div>
+            </div>
+
+            <div class="arch-panel" data-arch-panel="run" hidden>
+              <div class="run-guide-grid">
+                <div>
+                  <h4>命令行（直接可运行）</h4>
+                  <pre class="code-block"><code># 离线演示：输出终端表格 + JSON + CSV
+python3 price_tool.py "无线降噪耳机" --mode demo
+
+# 自定义平台与上限，并导出独立 HTML
+python3 price_tool.py collect "机械键盘" --platforms jd,taobao \
+  --mode demo --limit 20 --html output/键盘报告.html
+
+# 实时采集：HTTP 或 Playwright（失败不混入演示数据）
+python3 price_tool.py "无线降噪耳机" --mode live --transport http
+pip install -e ".[browser]" && playwright install chromium
+python3 price_tool.py "无线降噪耳机" --mode live --transport browser \
+  --storage-state ~/.price-scout/storage-state.json --headed
+
+# 启动网页服务
+python3 price_tool.py serve --host 127.0.0.1 --port 8000</code></pre>
+                </div>
+                <div>
+                  <h4>代码结构与测试</h4>
+                  <pre class="code-block"><code>price_tool.py                 # 可执行入口（支持简写与 collect 子命令）
+price_scout/
+  adapters/                   # jd / taobao / pdd / browser / demo
+  cleaning.py                 # 解析、规范化、去重、证据留存
+  analysis.py                 # 统计、性价比、标签与理由
+  history.py                  # SQLite 快照、隔离模式、日聚合趋势
+  service.py                  # 并发调度与统一报告模型
+  cli.py                      # 命令行与导出
+  web/                        # ThreadingHTTPServer + HTML/CSS/SVG JS
+tests/                        # 清洗、评分、解析器、历史、API、CLI 测试
+examples/                     # 首屏原始数据与结果示例 JSON</code></pre>
+                  <p class="small-muted">运行测试：<code>pytest -q</code>。历史数据库默认位于 <code>.runtime/prices.db</code>，可用 <code>--history-db</code> 或 <code>PRICE_SCOUT_DB</code> 指定。Cookie 只从环境变量读取，不会写入报告或日志。</p>
+                </div>
+              </div>
+            </div>
+          </article>
+        </div>
+      </section>
+    </div>
+  </main>
+
+  <footer class="footer">
+    <div class="container footer-inner">
+      <span><strong>PriceLens 比价雷达</strong> · 技术演示工具，与京东、淘宝、天猫、拼多多无隶属关系</span>
+      <span>请控制请求频率、遵守平台条款与适用法律 · 演示价格不构成真实报价</span>
+    </div>
+  </footer>
+
+  <div class="toast-region" id="toastRegion" aria-live="polite" aria-atomic="true"></div>
+  <script id="initial-report" type="application/json">{"schema_version":"1.0","run_id":"ba2180f67604422f","keyword":"无线降噪耳机","mode":"demo","transport":"fixture","status":"demo","collected_at":"2026-12-23T01:49:51+00:00","duration_ms":13,"parameters":{"platforms":["jd","taobao","pdd"],"pages":2,"limit_per_platform":14,"timeout":12.0,"delay":0.8,"enrich_shop_rating":false,"trend_days":14,"use_history":true},"source_notice":"当前结果来自确定性演示样本，价格、销量、店铺评分及商品链接均非平台实时数据，仅用于验证清洗、排序、对比与图表流程。","stats":{"min_price":149.9,"max_price":3899.0,"mean_price":1229.81,"median_price":899.0,"p25_price":319.0,"p75_price":2199.0,"std_price":1053.31,"savings_vs_mean":1079.91,"raw_count":42,"valid_unique_count":33,"duplicate_count":3,"invalid_count":3,"filtered_count":3,"final_count":33,"removed_examples":[{"platform":"jd","title":"无线降噪耳机 广告推广测试商品(非自然排序) 1","raw_price":"¥99","reason":"广告/推广位，不参与自然商品排序","category":"filtered","source_page":1},{"platform":"jd","title":"无线降噪耳机 无效价格测试条目 jd-1","raw_price":"¥0.00","reason":"价格超出合理范围：0","category":"invalid","source_page":2},{"platform":"taobao","title":"无线降噪耳机 广告推广测试商品(非自然排序) 1","raw_price":"¥99","reason":"广告/推广位，不参与自然商品排序","category":"filtered","source_page":1},{"platform":"taobao","title":"无线降噪耳机 无效价格测试条目 taobao-1","raw_price":"¥0.00","reason":"价格超出合理范围：0","category":"invalid","source_page":2},{"platform":"pdd","title":"无线降噪耳机 广告推广测试商品(非自然排序) 1","raw_price":"¥99","reason":"广告/推广位，不参与自然商品排序","category":"filtered","source_page":1},{"platform":"pdd","title":"无线降噪耳机 无效价格测试条目 pdd-1","raw_price":"¥0.00","reason":"价格超出合理范围：0","category":"invalid","source_page":2}],"pipeline":[{"stage":"原始采集","count":42,"detail":"保留原始字符串、来源页与商品链接"},{"stage":"剔除异常/推广","count":36,"detail":"无效价格或标题 3 条，推广位 3 条"},{"stage":"同源去重","count":33,"detail":"按平台+商品ID（缺失时按规范链接）合并 3 条"},{"stage":"价格升序输出","count":33,"detail":"不同平台、不同店铺的独立报价保留用于横向对比"}],"lowest_item_key":"pdd:id:663819204477","top_value_score":85.1},"platforms":[{"platform":"jd","label":"京东","color":"#e1251b","status":"demo","count":14,"message":"确定性演示样本 14 条（非 京东 实时返回；链接为示例构造地址）","elapsed_ms":26,"request_count":0,"source_url":"https://item.jd.com/100063218877.html","clean_count":11},{"platform":"taobao","label":"淘宝/天猫","color":"#ff6a00","status":"demo","count":14,"message":"确定性演示样本 14 条（非 淘宝/天猫 实时返回；链接为示例构造地址）","elapsed_ms":54,"request_count":0,"source_url":"https://detail.tmall.com/item.htm?id=736019284411","clean_count":11},{"platform":"pdd","label":"拼多多","color":"#e02e24","status":"demo","count":14,"message":"确定性演示样本 14 条（非 拼多多 实时返回；链接为示例构造地址）","elapsed_ms":33,"request_count":0,"source_url":"https://mobile.yangkeduo.com/goods.html?goods_id=659018274344","clean_count":11}],"items":[{"item_key":"pdd:id:663819204477","platform":"pdd","item_id":"663819204477","title":"绿联HiTune Max5c主动降噪头戴式蓝牙耳机长续航","price":149.9,"original_price":179.0,"sales":36000,"sales_text":"3.6万+","sales_metric":"已拼件数","shop_rating":4.8,"shop_name":"绿联数码官方旗舰店","url":"https://mobile.yangkeduo.com/goods.html?goods_id=663819204477","source_page":2,"position":8,"source_mode":"demo","collected_at":"2026-12-23T01:49:51+00:00","raw_price":"149.9","raw_sales":"已拼3.6万+件","raw_shop_rating":4.8,"quality_notes":[],"merged_duplicates":0,"value_score":80.2,"value_components":{"price":1.0,"shop_rating":0.5,"sales":0.6326},"imputed_fields":[],"badges":["当前最低价","热销高口碑","平台性价比优选"],"recommendation_reasons":["当前样本最低价，较中位价 ¥899.00 低 83.3%","店铺评分 4.8/5","已拼件数 3.6万+，市场热度可验证"],"price_vs_median_pct":-83.3},{"item_key":"jd:id:100120339812","platform":"jd","item_id":"100120339812","title":"绿联 HiTune Max5c 头戴式主动降噪蓝牙耳机","price":169.0,"original_price":199.0,"sales":47000,"sales_text":"4.7万+","sales_metric":"累计评价","shop_rating":4.8,"shop_name":"绿联京东自营旗舰店","url":"https://item.jd.com/100120339812.html","source_page":2,"position":10,"source_mode":"demo","collected_at":"2026-12-23T01:49:51+00:00","raw_price":"¥169.00","raw_sales":"4.7万+","raw_shop_rating":4.8,"quality_notes":[],"merged_duplicates":0,"value_score":81.8,"value_components":{"price":0.9949,"shop_rating":0.5,"sales":0.7285},"imputed_fields":[],"badges":["热销高口碑","平台性价比优选"],"recommendation_reasons":["低于样本中位价 81.2%，价格分位靠前","店铺评分 4.8/5","累计评价 4.7万+，市场热度可验证"],"price_vs_median_pct":-81.2},{"item_key":"pdd:id:677120394855","platform":"pdd","item_id":"677120394855","title":"倍思H1i头戴式主动降噪耳机蓝牙无线超长续航","price":179.0,"original_price":209.0,"sales":24000,"sales_text":"2.4万+","sales_metric":"已拼件数","shop_rating":4.8,"shop_name":"倍思品牌好货店","url":"https://mobile.yangkeduo.com/goods.html?goods_id=677120394855","source_page":2,"position":11,"source_mode":"demo","collected_at":"2026-12-23T01:49:51+00:00","raw_price":"179","raw_sales":"已拼2.4万+件","raw_shop_rating":4.8,"quality_notes":[],"merged_duplicates":0,"value_score":76.8,"value_components":{"price":0.9922,"shop_rating":0.5,"sales":0.4867},"imputed_fields":[],"badges":[],"recommendation_reasons":["低于样本中位价 80.1%，价格分位靠前","店铺评分 4.8/5","已拼件数 2.4万+，市场热度可验证"],"price_vs_median_pct":-80.1},{"item_key":"pdd:id:654028391166","platform":"pdd","item_id":"654028391166","title":"QCY H3 主动降噪头戴蓝牙耳机重低音无线耳麦","price":189.9,"original_price":229.0,"sales":42000,"sales_text":"4.2万+","sales_metric":"已拼件数","shop_rating":4.7,"shop_name":"QCY数码官方旗舰店","url":"https://mobile.yangkeduo.com/goods.html?goods_id=654028391166","source_page":1,"position":3,"source_mode":"demo","collected_at":"2026-12-23T01:49:51+00:00","raw_price":"189.90","raw_sales":"已拼4.2万件","raw_shop_rating":4.7,"quality_notes":[],"merged_duplicates":0,"value_score":68.2,"value_components":{"price":0.9893,"shop_rating":0.0,"sales":0.688},"imputed_fields":[],"badges":[],"recommendation_reasons":["低于样本中位价 78.9%，价格分位靠前","店铺评分 4.7/5","已拼件数 4.2万+，市场热度可验证"],"price_vs_median_pct":-78.9},{"item_key":"jd:id:100092771654","platform":"jd","item_id":"100092771654","title":"倍思 Baseus H1i 头戴式主动降噪蓝牙耳机 金标认证","price":199.0,"original_price":249.0,"sales":100000,"sales_text":"10万+","sales_metric":"累计评价","shop_rating":4.7,"shop_name":"倍思京东自营旗舰店","url":"https://item.jd.com/100092771654.html","source_page":1,"position":6,"source_mode":"demo","collected_at":"2026-12-23T01:49:51+00:00","raw_price":"¥199.00","raw_sales":"10万+","raw_shop_rating":4.7,"quality_notes":[],"merged_duplicates":0,"value_score":74.3,"value_components":{"price":0.9869,"shop_rating":0.0,"sales":1.0},"imputed_fields":[],"badges":[],"recommendation_reasons":["低于样本中位价 77.9%，价格分位靠前","店铺评分 4.7/5","累计评价 10万+，市场热度可验证"],"price_vs_median_pct":-77.9},{"item_key":"taobao:id:731098562218","platform":"taobao","item_id":"731098562218","title":"倍思h1i头戴式耳机主动降噪无线蓝牙耳麦金标音质","price":219.0,"original_price":259.0,"sales":83000,"sales_text":"8.3万+","sales_metric":"付款人数","shop_rating":4.8,"shop_name":"baseus倍思旗舰店","url":"https://item.taobao.com/item.htm?id=731098562218","source_page":1,"position":3,"source_mode":"demo","collected_at":"2026-12-23T01:49:51+00:00","raw_price":"219.00","raw_sales":"8.3万人付款","raw_shop_rating":4.8,"quality_notes":[],"merged_duplicates":0,"value_score":85.1,"value_components":{"price":0.9816,"shop_rating":0.5,"sales":0.933},"imputed_fields":[],"badges":["性价比首选","平台性价比优选"],"recommendation_reasons":["低于样本中位价 75.6%，价格分位靠前","店铺评分 4.8/5","付款人数 8.3万+，市场热度可验证"],"price_vs_median_pct":-75.6},{"item_key":"taobao:id:745210983667","platform":"taobao","item_id":"745210983667","title":"QCY H3 Pro主动降噪头戴式蓝牙耳机无线电竞长续航","price":239.9,"original_price":299.0,"sales":27000,"sales_text":"2.7万+","sales_metric":"付款人数","shop_rating":4.7,"shop_name":"qcy旗舰店","url":"https://detail.tmall.com/item.htm?id=745210983667","source_page":2,"position":9,"source_mode":"demo","collected_at":"2026-12-23T01:49:51+00:00","raw_price":"¥239.90","raw_sales":"2.7万人付款","raw_shop_rating":4.7,"quality_notes":[],"merged_duplicates":0,"value_score":64.3,"value_components":{"price":0.976,"shop_rating":0.0,"sales":0.5291},"imputed_fields":[],"badges":[],"recommendation_reasons":["低于样本中位价 73.3%，价格分位靠前","店铺评分 4.7/5","付款人数 2.7万+，市场热度可验证"],"price_vs_median_pct":-73.3},{"item_key":"pdd:id:659183027465","platform":"pdd","item_id":"659183027465","title":"弱水时砂琉璃X真无线主动降噪蓝牙耳机高音质","price":299.0,"original_price":369.0,"sales":15000,"sales_text":"1.5万+","sales_metric":"已拼件数","shop_rating":4.7,"shop_name":"弱水时砂数码店","url":"https://mobile.yangkeduo.com/goods.html?goods_id=659183027465","source_page":1,"position":6,"source_mode":"demo","collected_at":"2026-12-23T01:49:51+00:00","raw_price":"¥299","raw_sales":"已拼1.5万件","raw_shop_rating":4.7,"quality_notes":[],"merged_duplicates":0,"value_score":59.2,"value_components":{"price":0.9602,"shop_rating":0.0,"sales":0.3177},"imputed_fields":[],"badges":[],"recommendation_reasons":["低于样本中位价 66.7%，价格分位靠前","店铺评分 4.7/5","已拼件数 1.5万+，市场热度可验证"],"price_vs_median_pct":-66.7},{"item_key":"pdd:id:651928304415","platform":"pdd","item_id":"651928304415","title":"漫步者W820NB双金标主动降噪耳机头戴式蓝牙耳机","price":319.0,"original_price":369.0,"sales":28000,"sales_text":"2.8万+","sales_metric":"已拼件数","shop_rating":4.8,"shop_name":"漫步者品牌好货店","url":"https://mobile.yangkeduo.com/goods.html?goods_id=651928304415","source_page":1,"position":7,"source_mode":"demo","collected_at":"2026-12-23T01:49:51+00:00","raw_price":"319","raw_sales":"已拼 2.8万件","raw_shop_rating":4.8,"quality_notes":[],"merged_duplicates":0,"value_score":75.9,"value_components":{"price":0.9549,"shop_rating":0.5,"sales":0.5422},"imputed_fields":[],"badges":[],"recommendation_reasons":["低于样本中位价 64.5%，价格分位靠前","店铺评分 4.8/5","已拼件数 2.8万+，市场热度可验证"],"price_vs_median_pct":-64.5},{"item_key":"taobao:id:739551820144","platform":"taobao","item_id":"739551820144","title":"唐麦H5 Max头戴式主动降噪蓝牙耳机无线游戏耳麦","price":329.0,"original_price":399.0,"sales":16000,"sales_text":"1.6万+","sales_metric":"付款人数","shop_rating":null,"shop_name":"唐麦旗舰店","url":"https://item.taobao.com/item.htm?id=739551820144","source_page":1,"position":4,"source_mode":"demo","collected_at":"2026-12-23T01:49:51+00:00","raw_price":"¥329","raw_sales":"1.6万人付款","raw_shop_rating":"5.8","quality_notes":["原始店铺评分缺失或超出 0–5 分口径，未纳入评分维度"],"merged_duplicates":0,"value_score":71.7,"value_components":{"price":0.9522,"shop_rating":0.5,"sales":0.3409},"imputed_fields":["shop_rating"],"badges":[],"recommendation_reasons":["低于样本中位价 63.4%，价格分位靠前","店铺评分未公开，评分维度按样本中位值参与计算","付款人数 1.6万+，市场热度可验证"],"price_vs_median_pct":-63.4},{"item_key":"taobao:id:690128475522","platform":"taobao","item_id":"690128475522","title":"漫步者W820NB双金标主动降噪无线蓝牙耳机头戴式","price":349.0,"original_price":399.0,"sales":46000,"sales_text":"4.6万+","sales_metric":"付款人数","shop_rating":4.8,"shop_name":"漫步者官方旗舰店","url":"https://item.taobao.com/item.htm?id=690128475522","source_page":2,"position":10,"source_mode":"demo","collected_at":"2026-12-23T01:49:51+00:00","raw_price":"券后¥349.00","raw_sales":"4.6万人付款","raw_shop_rating":4.8,"quality_notes":[],"merged_duplicates":0,"value_score":79.0,"value_components":{"price":0.9469,"shop_rating":0.5,"sales":0.7207},"imputed_fields":[],"badges":["热销高口碑"],"recommendation_reasons":["低于样本中位价 61.2%，价格分位靠前","店铺评分 4.8/5","付款人数 4.6万+，市场热度可验证"],"price_vs_median_pct":-61.2},{"item_key":"jd:id:100063218877","platform":"jd","item_id":"100063218877","title":"漫步者(EDIFIER)W820NB 双金标版 主动降噪蓝牙耳机","price":369.0,"original_price":399.0,"sales":52000,"sales_text":"5.2万+","sales_metric":"累计评价","shop_rating":4.8,"shop_name":"漫步者京东自营旗舰店","url":"https://item.jd.com/100063218877.html","source_page":1,"position":5,"source_mode":"demo","collected_at":"2026-12-23T01:49:51+00:00","raw_price":"¥369.00","raw_sales":"5.2万+","raw_shop_rating":4.8,"quality_notes":[],"merged_duplicates":0,"value_score":79.6,"value_components":{"price":0.9416,"shop_rating":0.5,"sales":0.7648},"imputed_fields":[],"badges":["热销高口碑"],"recommendation_reasons":["低于样本中位价 59.0%，价格分位靠前","店铺评分 4.8/5","累计评价 5.2万+，市场热度可验证"],"price_vs_median_pct":-59.0},{"item_key":"pdd:id:668201948573","platform":"pdd","item_id":"668201948573","title":"万魔 SonoFlow 头戴式主动降噪蓝牙耳机长续航","price":399.0,"original_price":499.0,"sales":6200,"sales_text":"6,200+","sales_metric":"已拼件数","shop_rating":4.8,"shop_name":"1MORE万魔数码店","url":"https://mobile.yangkeduo.com/goods.html?goods_id=668201948573","source_page":2,"position":9,"source_mode":"demo","collected_at":"2026-12-23T01:49:51+00:00","raw_price":"¥399","raw_sales":"已拼6200件","raw_shop_rating":4.8,"quality_notes":[],"merged_duplicates":0,"value_score":63.8,"value_components":{"price":0.9336,"shop_rating":0.5,"sales":0.0},"imputed_fields":[],"badges":[],"recommendation_reasons":["低于样本中位价 55.6%，价格分位靠前","店铺评分 4.8/5","已拼件数 6,200+，市场热度可验证"],"price_vs_median_pct":-55.6},{"item_key":"pdd:id:662091837455","platform":"pdd","item_id":"662091837455","title":"FIIL CC Pro2 真无线主动降噪蓝牙耳机金属耳机","price":399.0,"original_price":499.0,"sales":7400,"sales_text":"7,400+","sales_metric":"已拼件数","shop_rating":4.7,"shop_name":"FIIL影音旗舰店","url":"https://mobile.yangkeduo.com/goods.html?goods_id=662091837455","source_page":2,"position":10,"source_mode":"demo","collected_at":"2026-12-23T01:49:51+00:00","raw_price":"¥399.00","raw_sales":"已拼7400件","raw_shop_rating":4.7,"quality_notes":[],"merged_duplicates":0,"value_score":52.6,"value_components":{"price":0.9336,"shop_rating":0.0,"sales":0.0636},"imputed_fields":[],"badges":[],"recommendation_reasons":["低于样本中位价 55.6%，价格分位靠前","店铺评分 4.7/5","已拼件数 7,400+，市场热度可验证"],"price_vs_median_pct":-55.6},{"item_key":"pdd:id:672019384551","platform":"pdd","item_id":"672019384551","title":"小米Buds 5 半入耳式主动降噪蓝牙耳机独立录音","price":699.0,"original_price":799.0,"sales":19000,"sales_text":"1.9万+","sales_metric":"已拼件数","shop_rating":4.7,"shop_name":"小米品牌好货店","url":"https://mobile.yangkeduo.com/goods.html?goods_id=672019384551","source_page":1,"position":2,"source_mode":"demo","collected_at":"2026-12-23T01:49:51+00:00","raw_price":"¥699.00","raw_sales":"已拼1.9万件","raw_shop_rating":4.7,"quality_notes":[],"merged_duplicates":0,"value_score":55.0,"value_components":{"price":0.8535,"shop_rating":0.0,"sales":0.4027},"imputed_fields":[],"badges":[],"recommendation_reasons":["低于样本中位价 22.2%，价格分位靠前","店铺评分 4.7/5","已拼件数 1.9万+，市场热度可验证"],"price_vs_median_pct":-22.2},{"item_key":"taobao:id:710449382015","platform":"taobao","item_id":"710449382015","title":"Soundcore声阔Space One声阔漫游S1头戴式降噪耳机","price":899.0,"original_price":1099.0,"sales":21000,"sales_text":"2.1万+","sales_metric":"付款人数","shop_rating":4.9,"shop_name":"soundcore声阔旗舰店","url":"https://detail.tmall.com/item.htm?id=710449382015","source_page":1,"position":7,"source_mode":"demo","collected_at":"2026-12-23T01:49:51+00:00","raw_price":"899.00","raw_sales":"2.1万人付款","raw_shop_rating":4.9,"quality_notes":[],"merged_duplicates":0,"value_score":77.8,"value_components":{"price":0.8002,"shop_rating":1.0,"sales":0.4387},"imputed_fields":[],"badges":[],"recommendation_reasons":["综合价格、店铺评分与销量/评价热度后得分最高","店铺评分 4.9/5，口碑位于样本前段","付款人数 2.1万+，市场热度可验证"],"price_vs_median_pct":0.0},{"item_key":"pdd:id:681920374561","platform":"pdd","item_id":"681920374561","title":"OPPO Enco X3 真无线降噪蓝牙耳机旗舰音质耳机","price":899.0,"original_price":999.0,"sales":9600,"sales_text":"9,600+","sales_metric":"已拼件数","shop_rating":null,"shop_name":"OPPO官方授权店","url":"https://mobile.yangkeduo.com/goods.html?goods_id=681920374561","source_page":1,"position":4,"source_mode":"demo","collected_at":"2026-12-23T01:49:51+00:00","raw_price":"¥899","raw_sales":"已拼9600+件","raw_shop_rating":"5.8","quality_notes":["原始店铺评分缺失或超出 0–5 分口径，未纳入评分维度"],"merged_duplicates":0,"value_score":59.7,"value_components":{"price":0.8002,"shop_rating":0.5,"sales":0.1572},"imputed_fields":["shop_rating"],"badges":[],"recommendation_reasons":["综合价格、店铺评分与销量/评价热度后得分最高","店铺评分未公开，评分维度按样本中位值参与计算","已拼件数 9,600+，市场热度可验证"],"price_vs_median_pct":0.0},{"item_key":"jd:id:100112904578","platform":"jd","item_id":"100112904578","title":"声阔 Soundcore Space One Pro 头戴式降噪耳机","price":999.0,"original_price":1299.0,"sales":8600,"sales_text":"8,600+","sales_metric":"累计评价","shop_rating":4.8,"shop_name":"声阔京东自营旗舰店","url":"https://item.jd.com/100112904578.html","source_page":1,"position":7,"source_mode":"demo","collected_at":"2026-12-23T01:49:51+00:00","raw_price":"999.00","raw_sales":"8600+","raw_shop_rating":4.8,"quality_notes":[],"merged_duplicates":0,"value_score":57.4,"value_components":{"price":0.7735,"shop_rating":0.5,"sales":0.1177},"imputed_fields":[],"badges":[],"recommendation_reasons":["综合价格、店铺评分与销量/评价热度后得分最高","店铺评分 4.8/5","累计评价 8,600+，市场热度可验证"],"price_vs_median_pct":11.1},{"item_key":"jd:id:100138772190","platform":"jd","item_id":"100138772190","title":"小米(MI)Xiaomi Buds 5 Pro 真无线降噪耳机","price":1163.03,"original_price":1299.0,"sales":22000,"sales_text":"2.2万+","sales_metric":"累计评价","shop_rating":4.8,"shop_name":"小米京东自营旗舰店","url":"https://item.jd.com/100138772190.html","source_page":1,"position":1,"source_mode":"demo","collected_at":"2026-12-23T01:49:51+00:00","raw_price":"¥1,199.00","raw_sales":"2.2万+","raw_shop_rating":4.8,"quality_notes":["合并 1 条同源重复记录","同源重复报价取较低值（原记录 ¥1199.00）"],"merged_duplicates":1,"value_score":61.7,"value_components":{"price":0.7298,"shop_rating":0.5,"sales":0.4555},"imputed_fields":[],"badges":[],"recommendation_reasons":["综合价格、店铺评分与销量/评价热度后得分最高","店铺评分 4.8/5","累计评价 2.2万+，市场热度可验证"],"price_vs_median_pct":29.4},{"item_key":"taobao:id:748209155613","platform":"taobao","item_id":"748209155613","title":"小米Buds5Pro真无线降噪蓝牙耳机WiFi版无损音质","price":1299.0,"original_price":1299.0,"sales":9500,"sales_text":"9,500+","sales_metric":"付款人数","shop_rating":4.8,"shop_name":"小米官方旗舰店","url":"https://detail.tmall.com/item.htm?id=748209155613","source_page":1,"position":5,"source_mode":"demo","collected_at":"2026-12-23T01:49:51+00:00","raw_price":"¥1299.00","raw_sales":"9500+人付款","raw_shop_rating":4.8,"quality_notes":[],"merged_duplicates":0,"value_score":53.7,"value_components":{"price":0.6935,"shop_rating":0.5,"sales":0.1535},"imputed_fields":[],"badges":[],"recommendation_reasons":["综合价格、店铺评分与销量/评价热度后得分最高","店铺评分 4.8/5","付款人数 9,500+，市场热度可验证"],"price_vs_median_pct":44.5},{"item_key":"jd:id:100159884201","platform":"jd","item_id":"100159884201","title":"华为 FreeBuds Pro 4 悦彰耳机 无线蓝牙耳机降噪","price":1449.0,"original_price":1499.0,"sales":34000,"sales_text":"3.4万+","sales_metric":"累计评价","shop_rating":4.9,"shop_name":"华为京东自营官方旗舰店","url":"https://item.jd.com/100159884201.html","source_page":2,"position":8,"source_mode":"demo","collected_at":"2026-12-23T01:49:51+00:00","raw_price":"¥1,449.00","raw_sales":"3.4万+","raw_shop_rating":4.9,"quality_notes":[],"merged_duplicates":0,"value_score":73.2,"value_components":{"price":0.6535,"shop_rating":1.0,"sales":0.612},"imputed_fields":[],"badges":["热销高口碑"],"recommendation_reasons":["综合价格、店铺评分与销量/评价热度后得分最高","店铺评分 4.9/5，口碑位于样本前段","累计评价 3.4万+，市场热度可验证"],"price_vs_median_pct":61.2},{"item_key":"taobao:id:742018356799","platform":"taobao","item_id":"742018356799","title":"华为FreeBuds Pro 4无线蓝牙耳机悦彰高解析无损音质","price":1499.0,"original_price":1499.0,"sales":31000,"sales_text":"3.1万+","sales_metric":"付款人数","shop_rating":4.9,"shop_name":"华为官方旗舰店","url":"https://detail.tmall.com/item.htm?id=742018356799","source_page":2,"position":11,"source_mode":"demo","collected_at":"2026-12-23T01:49:51+00:00","raw_price":"1499","raw_sales":"3.1万人付款","raw_shop_rating":4.9,"quality_notes":[],"merged_duplicates":0,"value_score":71.8,"value_components":{"price":0.6402,"shop_rating":1.0,"sales":0.5788},"imputed_fields":[],"badges":["热销高口碑"],"recommendation_reasons":["综合价格、店铺评分与销量/评价热度后得分最高","店铺评分 4.9/5，口碑位于样本前段","付款人数 3.1万+，市场热度可验证"],"price_vs_median_pct":66.7},{"item_key":"pdd:id:659018273644","platform":"pdd","item_id":"659018273644","title":"Bose QC45 二代消噪耳机无线蓝牙头戴式降噪耳麦","price":1551.03,"original_price":1999.0,"sales":6800,"sales_text":"6,800+","sales_metric":"已拼件数","shop_rating":4.8,"shop_name":"Bose品牌授权店","url":"https://mobile.yangkeduo.com/goods.html?goods_id=659018273644","source_page":1,"position":1,"source_mode":"demo","collected_at":"2026-12-23T01:49:51+00:00","raw_price":"¥1599","raw_sales":"已拼6800+件","raw_shop_rating":4.8,"quality_notes":["合并 1 条同源重复记录","同源重复报价取较低值（原记录 ¥1599.00）"],"merged_duplicates":1,"value_score":47.6,"value_components":{"price":0.6263,"shop_rating":0.5,"sales":0.0332},"imputed_fields":[],"badges":[],"recommendation_reasons":["综合价格、店铺评分与销量/评价热度后得分最高","店铺评分 4.8/5","已拼件数 6,800+，市场热度可验证"],"price_vs_median_pct":72.5},{"item_key":"jd:id:100058441209","platform":"jd","item_id":"100058441209","title":"JBL TOUR ONE M2 头戴式主动降噪蓝牙耳机","price":1899.0,"original_price":2299.0,"sales":7600,"sales_text":"7,600+","sales_metric":"累计评价","shop_rating":null,"shop_name":"JBL京东自营官方旗舰店","url":"https://item.jd.com/100058441209.html","source_page":1,"position":4,"source_mode":"demo","collected_at":"2026-12-23T01:49:51+00:00","raw_price":"¥1,899.00","raw_sales":"7600+","raw_shop_rating":"5.8","quality_notes":["原始店铺评分缺失或超出 0–5 分口径，未纳入评分维度"],"merged_duplicates":0,"value_score":43.3,"value_components":{"price":0.5335,"shop_rating":0.5,"sales":0.0732},"imputed_fields":["shop_rating"],"badges":[],"recommendation_reasons":["综合价格、店铺评分与销量/评价热度后得分最高","店铺评分未公开，评分维度按样本中位值参与计算","累计评价 7,600+，市场热度可验证"],"price_vs_median_pct":111.2},{"item_key":"pdd:id:680192345611","platform":"pdd","item_id":"680192345611","title":"索尼WH-1000XM5头戴式无线蓝牙降噪耳机XM5国行","price":2199.0,"original_price":2599.0,"sales":13000,"sales_text":"1.3万+","sales_metric":"已拼件数","shop_rating":4.9,"shop_name":"品牌好货数码专营店","url":"https://mobile.yangkeduo.com/goods.html?goods_id=680192345611","source_page":1,"position":5,"source_mode":"demo","collected_at":"2026-12-23T01:49:51+00:00","raw_price":"2199.00","raw_sales":"已拼1.3万+件","raw_shop_rating":4.9,"quality_notes":[],"merged_duplicates":0,"value_score":55.3,"value_components":{"price":0.4534,"shop_rating":1.0,"sales":0.2663},"imputed_fields":[],"badges":[],"recommendation_reasons":["综合价格、店铺评分与销量/评价热度后得分最高","店铺评分 4.9/5，口碑位于样本前段","已拼件数 1.3万+，市场热度可验证"],"price_vs_median_pct":144.6},{"item_key":"jd:id:100071560023","platform":"jd","item_id":"100071560023","title":"森海塞尔 MOMENTUM 4 无线大馒头4 主动降噪耳机","price":2199.0,"original_price":2699.0,"sales":9800,"sales_text":"9,800+","sales_metric":"累计评价","shop_rating":4.8,"shop_name":"森海塞尔京东自营旗舰店","url":"https://item.jd.com/100071560023.html","source_page":1,"position":2,"source_mode":"demo","collected_at":"2026-12-23T01:49:51+00:00","raw_price":"¥2,199.00","raw_sales":"9800+","raw_shop_rating":4.8,"quality_notes":[],"merged_duplicates":0,"value_score":40.7,"value_components":{"price":0.4534,"shop_rating":0.5,"sales":0.1646},"imputed_fields":[],"badges":[],"recommendation_reasons":["综合价格、店铺评分与销量/评价热度后得分最高","店铺评分 4.8/5","累计评价 9,800+，市场热度可验证"],"price_vs_median_pct":144.6},{"item_key":"taobao:id:689215073441","platform":"taobao","item_id":"689215073441","title":"森海塞尔MOMENTUM4无线耳机大馒头四蓝牙降噪耳机","price":2327.03,"original_price":2799.0,"sales":12000,"sales_text":"1.2万+","sales_metric":"付款人数","shop_rating":4.8,"shop_name":"森海塞尔旗舰店","url":"https://detail.tmall.com/item.htm?id=689215073441","source_page":1,"position":1,"source_mode":"demo","collected_at":"2026-12-23T01:49:51+00:00","raw_price":"2399.00","raw_sales":"1.2万人付款","raw_shop_rating":4.8,"quality_notes":["合并 1 条同源重复记录","同源重复报价取较低值（原记录 ¥2399.00）"],"merged_duplicates":1,"value_score":40.3,"value_components":{"price":0.4193,"shop_rating":0.5,"sales":0.2375},"imputed_fields":[],"badges":[],"recommendation_reasons":["综合价格、店铺评分与销量/评价热度后得分最高","店铺评分 4.8/5","付款人数 1.2万+，市场热度可验证"],"price_vs_median_pct":158.8},{"item_key":"jd:id:100066128734","platform":"jd","item_id":"100066128734","title":"Beats Studio Pro 无线头戴式蓝牙耳机 降噪耳机","price":2399.0,"original_price":2899.0,"sales":15000,"sales_text":"1.5万+","sales_metric":"累计评价","shop_rating":4.8,"shop_name":"Beats京东自营旗舰店","url":"https://item.jd.com/100066128734.html","source_page":1,"position":3,"source_mode":"demo","collected_at":"2026-12-23T01:49:51+00:00","raw_price":"2399.00","raw_sales":"1.5万+","raw_shop_rating":4.8,"quality_notes":[],"merged_duplicates":0,"value_score":40.9,"value_components":{"price":0.4001,"shop_rating":0.5,"sales":0.3177},"imputed_fields":[],"badges":[],"recommendation_reasons":["综合价格、店铺评分与销量/评价热度后得分最高","店铺评分 4.8/5","累计评价 1.5万+，市场热度可验证"],"price_vs_median_pct":166.9},{"item_key":"jd:id:100086512301","platform":"jd","item_id":"100086512301","title":"索尼(SONY)WH-1000XM5 头戴式无线降噪耳机 黑色","price":2499.0,"original_price":2699.0,"sales":26000,"sales_text":"2.6万+","sales_metric":"累计评价","shop_rating":4.9,"shop_name":"索尼京东自营旗舰店","url":"https://item.jd.com/100086512301.html","source_page":2,"position":9,"source_mode":"demo","collected_at":"2026-12-23T01:49:51+00:00","raw_price":"¥2,499.00","raw_sales":"2.6万+","raw_shop_rating":4.9,"quality_notes":[],"merged_duplicates":0,"value_score":55.8,"value_components":{"price":0.3734,"shop_rating":1.0,"sales":0.5155},"imputed_fields":[],"badges":[],"recommendation_reasons":["综合价格、店铺评分与销量/评价热度后得分最高","店铺评分 4.9/5，口碑位于样本前段","累计评价 2.6万+，市场热度可验证"],"price_vs_median_pct":178.0},{"item_key":"taobao:id:728519430021","platform":"taobao","item_id":"728519430021","title":"Sony/索尼 WH-1000XM5 头戴式无线蓝牙降噪耳机旗舰","price":2599.0,"original_price":2999.0,"sales":19000,"sales_text":"1.9万+","sales_metric":"付款人数","shop_rating":4.9,"shop_name":"索尼官方旗舰店","url":"https://detail.tmall.com/item.htm?id=728519430021","source_page":2,"position":8,"source_mode":"demo","collected_at":"2026-12-23T01:49:51+00:00","raw_price":"¥2599.00","raw_sales":"1.9万人付款","raw_shop_rating":4.9,"quality_notes":[],"merged_duplicates":0,"value_score":52.1,"value_components":{"price":0.3467,"shop_rating":1.0,"sales":0.4027},"imputed_fields":[],"badges":[],"recommendation_reasons":["综合价格、店铺评分与销量/评价热度后得分最高","店铺评分 4.9/5，口碑位于样本前段","付款人数 1.9万+，市场热度可验证"],"price_vs_median_pct":189.1},{"item_key":"jd:id:100071802345","platform":"jd","item_id":"100071802345","title":"Bose QuietComfort Ultra 消噪耳机 头戴式蓝牙降噪","price":3099.0,"original_price":3599.0,"sales":11000,"sales_text":"1.1万+","sales_metric":"累计评价","shop_rating":4.8,"shop_name":"Bose京东自营旗舰店","url":"https://item.jd.com/100071802345.html","source_page":2,"position":11,"source_mode":"demo","collected_at":"2026-12-23T01:49:51+00:00","raw_price":"3099.00","raw_sales":"1.1万+","raw_shop_rating":4.8,"quality_notes":[],"merged_duplicates":0,"value_score":28.4,"value_components":{"price":0.2134,"shop_rating":0.5,"sales":0.2062},"imputed_fields":[],"badges":[],"recommendation_reasons":["综合价格、店铺评分与销量/评价热度后得分最高","店铺评分 4.8/5","累计评价 1.1万+，市场热度可验证"],"price_vs_median_pct":244.7},{"item_key":"taobao:id:736019284411","platform":"taobao","item_id":"736019284411","title":"Bose QC Ultra消噪耳机无线蓝牙头戴式主动降噪耳机","price":3199.0,"original_price":3599.0,"sales":8600,"sales_text":"8,600+","sales_metric":"付款人数","shop_rating":4.8,"shop_name":"Bose官方旗舰店","url":"https://detail.tmall.com/item.htm?id=736019284411","source_page":1,"position":2,"source_mode":"demo","collected_at":"2026-12-23T01:49:51+00:00","raw_price":"¥3199","raw_sales":"8600+人付款","raw_shop_rating":4.8,"quality_notes":[],"merged_duplicates":0,"value_score":25.1,"value_components":{"price":0.1867,"shop_rating":0.5,"sales":0.1177},"imputed_fields":[],"badges":[],"recommendation_reasons":["综合价格、店铺评分与销量/评价热度后得分最高","店铺评分 4.8/5","付款人数 8,600+，市场热度可验证"],"price_vs_median_pct":255.8},{"item_key":"taobao:id:703829104567","platform":"taobao","item_id":"703829104567","title":"Apple/苹果 AirPods Max 无线蓝牙耳机 主动降噪","price":3899.0,"original_price":3999.0,"sales":11000,"sales_text":"1.1万+","sales_metric":"付款人数","shop_rating":4.9,"shop_name":"Apple Store 官方旗舰店","url":"https://detail.tmall.com/item.htm?id=703829104567","source_page":1,"position":6,"source_mode":"demo","collected_at":"2026-12-23T01:49:51+00:00","raw_price":"¥3899.00","raw_sales":"1.1万人付款","raw_shop_rating":4.9,"quality_notes":[],"merged_duplicates":0,"value_score":29.1,"value_components":{"price":0.0,"shop_rating":1.0,"sales":0.2062},"imputed_fields":[],"badges":[],"recommendation_reasons":["综合价格、店铺评分与销量/评价热度后得分最高","店铺评分 4.9/5，口碑位于样本前段","付款人数 1.1万+，市场热度可验证"],"price_vs_median_pct":333.7}],"recommendations":[{"item_key":"taobao:id:731098562218","platform":"taobao","item_id":"731098562218","title":"倍思h1i头戴式耳机主动降噪无线蓝牙耳麦金标音质","price":219.0,"original_price":259.0,"sales":83000,"sales_text":"8.3万+","sales_metric":"付款人数","shop_rating":4.8,"shop_name":"baseus倍思旗舰店","url":"https://item.taobao.com/item.htm?id=731098562218","source_page":1,"position":3,"source_mode":"demo","collected_at":"2026-12-23T01:49:51+00:00","raw_price":"219.00","raw_sales":"8.3万人付款","raw_shop_rating":4.8,"quality_notes":[],"merged_duplicates":0,"value_score":85.1,"value_components":{"price":0.9816,"shop_rating":0.5,"sales":0.933},"imputed_fields":[],"badges":["性价比首选","平台性价比优选"],"recommendation_reasons":["低于样本中位价 75.6%，价格分位靠前","店铺评分 4.8/5","付款人数 8.3万+，市场热度可验证"],"price_vs_median_pct":-75.6},{"item_key":"jd:id:100120339812","platform":"jd","item_id":"100120339812","title":"绿联 HiTune Max5c 头戴式主动降噪蓝牙耳机","price":169.0,"original_price":199.0,"sales":47000,"sales_text":"4.7万+","sales_metric":"累计评价","shop_rating":4.8,"shop_name":"绿联京东自营旗舰店","url":"https://item.jd.com/100120339812.html","source_page":2,"position":10,"source_mode":"demo","collected_at":"2026-12-23T01:49:51+00:00","raw_price":"¥169.00","raw_sales":"4.7万+","raw_shop_rating":4.8,"quality_notes":[],"merged_duplicates":0,"value_score":81.8,"value_components":{"price":0.9949,"shop_rating":0.5,"sales":0.7285},"imputed_fields":[],"badges":["热销高口碑","平台性价比优选"],"recommendation_reasons":["低于样本中位价 81.2%，价格分位靠前","店铺评分 4.8/5","累计评价 4.7万+，市场热度可验证"],"price_vs_median_pct":-81.2},{"item_key":"pdd:id:663819204477","platform":"pdd","item_id":"663819204477","title":"绿联HiTune Max5c主动降噪头戴式蓝牙耳机长续航","price":149.9,"original_price":179.0,"sales":36000,"sales_text":"3.6万+","sales_metric":"已拼件数","shop_rating":4.8,"shop_name":"绿联数码官方旗舰店","url":"https://mobile.yangkeduo.com/goods.html?goods_id=663819204477","source_page":2,"position":8,"source_mode":"demo","collected_at":"2026-12-23T01:49:51+00:00","raw_price":"149.9","raw_sales":"已拼3.6万+件","raw_shop_rating":4.8,"quality_notes":[],"merged_duplicates":0,"value_score":80.2,"value_components":{"price":1.0,"shop_rating":0.5,"sales":0.6326},"imputed_fields":[],"badges":["当前最低价","热销高口碑","平台性价比优选"],"recommendation_reasons":["当前样本最低价，较中位价 ¥899.00 低 83.3%","店铺评分 4.8/5","已拼件数 3.6万+，市场热度可验证"],"price_vs_median_pct":-83.3}],"default_compare_keys":["jd:id:100120339812","taobao:id:731098562218","pdd:id:663819204477"],"score_model":{"base_weights":{"price":0.55,"shop_rating":0.25,"sales":0.2},"active_weights":{"price":0.55,"shop_rating":0.25,"sales":0.2},"imputed_count":3,"formula":"score = 100 × Σ(wᵢ × componentᵢ) / Σwᵢ","description":"价格越低得分越高（55%）；店铺评分按 0–5 分真实值归一化（25%）；销量/评价量先做 log(1+x) 压缩长尾再归一化（20%）。某维度整列缺失时不参与加权；单条缺失以该维度中位归一值填补，原字段仍显示为空。","caveat":"性价比分数只在同一搜索样本内可比；不同容量、版本、套装或服务条款需要先核对规格，不能替代商品参数审查。"},"trend":{"dates":["2026-12-10","2026-12-11","2026-12-12","2026-12-13","2026-12-14","2026-12-15","2026-12-16","2026-12-17","2026-12-18","2026-12-19","2026-12-20","2026-12-21","2026-12-22","2026-12-23"],"date_labels":["12-10","12-11","12-12","12-13","12-14","12-15","12-16","12-17","12-18","12-19","12-20","12-21","12-22","12-23"],"series":[{"platform":"jd","name":"京东每日最低","short_name":"京东","color":"#e1251b","data":[169.33,161.24,169.15,158.59,166.34,162.45,147.4,152.62,166.83,177.86,162.45,175.11,176.88,169.0],"counts":[6,6,6,6,6,6,6,6,6,6,6,6,6,11]},{"platform":"taobao","name":"淘宝/天猫每日最低","short_name":"淘宝/天猫","color":"#ff6a00","data":[230.19,217.13,223.12,213.0,214.5,207.12,193.25,213.87,217.87,228.99,214.82,219.39,221.14,219.0],"counts":[6,6,6,6,6,6,6,6,6,6,6,6,6,11]},{"platform":"pdd","name":"拼多多每日最低","short_name":"拼多多","color":"#e02e24","data":[149.36,144.99,149.83,153.81,148.16,144.64,149.02,142.64,143.76,155.45,149.87,159.28,158.15,149.9],"counts":[6,6,6,6,6,6,6,6,6,6,6,6,6,11]}],"overall_min":[149.36,144.99,149.83,153.81,148.16,144.64,147.4,142.64,143.76,155.45,149.87,159.28,158.15,149.9],"overall_median":[338.21,332.87,319.82,321.32,314.62,329.04,315.57,307.0,317.75,339.8,304.79,324.44,334.97,899.0],"point_days":14,"observation_rows":267,"contains_simulated_history":true,"source_mode":"demo","note":"演示趋势包含明确标记的模拟历史点位，用于展示图表与历史库结构；不代表平台真实历史价格。"},"raw_items":[{"platform":"jd","title":"漫步者（EDIFIER）W820NB 双金标版 主动降噪蓝牙耳机","price":"¥369.00","sales":"5.2万+","shop_rating":4.8,"shop_name":"漫步者京东自营旗舰店","url":"https://item.jd.com/100063218877.html?spm=demo.card\u0026utm_source=demo_preview","item_id":"100063218877","image_url":"","source_page":1,"position":5,"is_ad":false,"sales_metric":"累计评价","extra":{"original_price":399}},{"platform":"jd","title":"声阔 Soundcore Space One Pro 头戴式降噪耳机","price":"999.00","sales":"8600+","shop_rating":4.8,"shop_name":"声阔京东自营旗舰店","url":"https://item.jd.com/100112904578.html?spm=demo.card\u0026utm_source=demo_preview","item_id":"100112904578","image_url":"","source_page":1,"position":7,"is_ad":false,"sales_metric":"累计评价","extra":{"original_price":1299}},{"platform":"jd","title":"无线降噪耳机 广告推广测试商品（非自然排序） 1","price":"¥99","sales":"10万+","shop_rating":4.9,"shop_name":"推广测试旗舰店","url":"https://item.jd.com/100138772890.html","item_id":"100138772890","image_url":"","source_page":1,"position":14,"is_ad":true,"sales_metric":"销量","extra":{}},{"platform":"jd","title":"小米（MI）Xiaomi Buds 5 Pro 真无线降噪耳机","price":"¥1,199.00","sales":"2.2万+","shop_rating":4.8,"shop_name":"小米京东自营旗舰店","url":"https://item.jd.com/100138772190.html?spm=demo.card\u0026utm_source=demo_preview","item_id":"100138772190","image_url":"","source_page":1,"position":1,"is_ad":false,"sales_metric":"累计评价","extra":{"original_price":1299}},{"platform":"jd","title":"JBL TOUR ONE M2 头戴式主动降噪蓝牙耳机","price":"¥1,899.00","sales":"7600+","shop_rating":"5.8","shop_name":"JBL京东自营官方旗舰店","url":"https://item.jd.com/100058441209.html?spm=demo.card\u0026utm_source=demo_preview","item_id":"100058441209","image_url":"","source_page":1,"position":4,"is_ad":false,"sales_metric":"累计评价","extra":{"original_price":2299}},{"platform":"jd","title":"倍思 Baseus H1i 头戴式主动降噪蓝牙耳机 金标认证","price":"¥199.00","sales":"10万+","shop_rating":4.7,"shop_name":"倍思京东自营旗舰店","url":"https://item.jd.com/100092771654.html?spm=demo.card\u0026utm_source=demo_preview","item_id":"100092771654","image_url":"","source_page":1,"position":6,"is_ad":false,"sales_metric":"累计评价","extra":{"original_price":249}},{"platform":"jd","title":"森海塞尔 MOMENTUM 4 无线大馒头4 主动降噪耳机","price":"¥2,199.00","sales":"9800+","shop_rating":4.8,"shop_name":"森海塞尔京东自营旗舰店","url":"https://item.jd.com/100071560023.html?spm=demo.card\u0026utm_source=demo_preview","item_id":"100071560023","image_url":"","source_page":1,"position":2,"is_ad":false,"sales_metric":"累计评价","extra":{"original_price":2699}},{"platform":"jd","title":"Beats Studio Pro 无线头戴式蓝牙耳机 降噪耳机","price":"2399.00","sales":"1.5万+","shop_rating":4.8,"shop_name":"Beats京东自营旗舰店","url":"https://item.jd.com/100066128734.html?spm=demo.card\u0026utm_source=demo_preview","item_id":"100066128734","image_url":"","source_page":1,"position":3,"is_ad":false,"sales_metric":"累计评价","extra":{"original_price":2899}},{"platform":"jd","title":"Bose QuietComfort Ultra 消噪耳机 头戴式蓝牙降噪","price":"3099.00","sales":"1.1万+","shop_rating":4.8,"shop_name":"Bose京东自营旗舰店","url":"https://item.jd.com/100071802345.html?spm=demo.card\u0026utm_source=demo_preview","item_id":"100071802345","image_url":"","source_page":2,"position":11,"is_ad":false,"sales_metric":"累计评价","extra":{"original_price":3599}},{"platform":"jd","title":"无线降噪耳机 无效价格测试条目 jd-1","price":"¥0.00","sales":"99","shop_rating":4.8,"shop_name":"演示测试店铺","url":"https://item.jd.com/100138773090.html","item_id":"100138773090","image_url":"","source_page":2,"position":13,"is_ad":false,"sales_metric":"销量","extra":{}},{"platform":"jd","title":"绿联 HiTune Max5c 头戴式主动降噪蓝牙耳机","price":"¥169.00","sales":"4.7万+","shop_rating":4.8,"shop_name":"绿联京东自营旗舰店","url":"https://item.jd.com/100120339812.html?spm=demo.card\u0026utm_source=demo_preview","item_id":"100120339812","image_url":"","source_page":2,"position":10,"is_ad":false,"sales_metric":"累计评价","extra":{"original_price":199}},{"platform":"jd","title":"索尼（SONY）WH-1000XM5 头戴式无线降噪耳机 黑色","price":"¥2,499.00","sales":"2.6万+","shop_rating":4.9,"shop_name":"索尼京东自营旗舰店","url":"https://item.jd.com/100086512301.html?spm=demo.card\u0026utm_source=demo_preview","item_id":"100086512301","image_url":"","source_page":2,"position":9,"is_ad":false,"sales_metric":"累计评价","extra":{"original_price":2699}},{"platform":"jd","title":"华为 FreeBuds Pro 4 悦彰耳机 无线蓝牙耳机降噪","price":"¥1,449.00","sales":"3.4万+","shop_rating":4.9,"shop_name":"华为京东自营官方旗舰店","url":"https://item.jd.com/100159884201.html?spm=demo.card\u0026utm_source=demo_preview","item_id":"100159884201","image_url":"","source_page":2,"position":8,"is_ad":false,"sales_metric":"累计评价","extra":{"original_price":1499}},{"platform":"jd","title":"小米（MI）Xiaomi Buds 5 Pro 真无线降噪耳机","price":"¥1163.03","sales":"2.2万+","shop_rating":4.8,"shop_name":"小米京东自营旗舰店","url":"https://item.jd.com/100138772190.html?utm_medium=duplicate","item_id":"100138772190","image_url":"","source_page":2,"position":12,"is_ad":false,"sales_metric":"累计评价","extra":{"original_price":1299}},{"platform":"taobao","title":"Bose QC Ultra消噪耳机无线蓝牙头戴式主动降噪耳机","price":"¥3199","sales":"8600+人付款","shop_rating":4.8,"shop_name":"Bose官方旗舰店","url":"https://detail.tmall.com/item.htm?id=736019284411\u0026spm=demo.card\u0026utm_source=demo_preview","item_id":"736019284411","image_url":"","source_page":1,"position":2,"is_ad":false,"sales_metric":"付款人数","extra":{"original_price":3599}},{"platform":"taobao","title":"倍思h1i头戴式耳机主动降噪无线蓝牙耳麦金标音质","price":"219.00","sales":"8.3万人付款","shop_rating":4.8,"shop_name":"baseus倍思旗舰店","url":"https://item.taobao.com/item.htm?id=731098562218\u0026spm=demo.card\u0026utm_source=demo_preview","item_id":"731098562218","image_url":"","source_page":1,"position":3,"is_ad":false,"sales_metric":"付款人数","extra":{"original_price":259}},{"platform":"taobao","title":"无线降噪耳机 广告推广测试商品（非自然排序） 1","price":"¥99","sales":"10万+","shop_rating":4.9,"shop_name":"推广测试旗舰店","url":"https://detail.tmall.com/item.htm?id=689215074141","item_id":"689215074141","image_url":"","source_page":1,"position":14,"is_ad":true,"sales_metric":"销量","extra":{}},{"platform":"taobao","title":"Apple/苹果 AirPods Max 无线蓝牙耳机 主动降噪","price":"¥3899.00","sales":"1.1万人付款","shop_rating":4.9,"shop_name":"Apple Store 官方旗舰店","url":"https://detail.tmall.com/item.htm?id=703829104567\u0026spm=demo.card\u0026utm_source=demo_preview","item_id":"703829104567","image_url":"","source_page":1,"position":6,"is_ad":false,"sales_metric":"付款人数","extra":{"original_price":3999}},{"platform":"taobao","title":"森海塞尔MOMENTUM4无线耳机大馒头四蓝牙降噪耳机","price":"2399.00","sales":"1.2万人付款","shop_rating":4.8,"shop_name":"森海塞尔旗舰店","url":"https://detail.tmall.com/item.htm?id=689215073441\u0026spm=demo.card\u0026utm_source=demo_preview","item_id":"689215073441","image_url":"","source_page":1,"position":1,"is_ad":false,"sales_metric":"付款人数","extra":{"original_price":2799}},{"platform":"taobao","title":"唐麦H5 Max头戴式主动降噪蓝牙耳机无线游戏耳麦","price":"¥329","sales":"1.6万人付款","shop_rating":"5.8","shop_name":"唐麦旗舰店","url":"https://item.taobao.com/item.htm?id=739551820144\u0026spm=demo.card\u0026utm_source=demo_preview","item_id":"739551820144","image_url":"","source_page":1,"position":4,"is_ad":false,"sales_metric":"付款人数","extra":{"original_price":399}},{"platform":"taobao","title":"Soundcore声阔Space One声阔漫游S1头戴式降噪耳机","price":"899.00","sales":"2.1万人付款","shop_rating":4.9,"shop_name":"soundcore声阔旗舰店","url":"https://detail.tmall.com/item.htm?id=710449382015\u0026spm=demo.card\u0026utm_source=demo_preview","item_id":"710449382015","image_url":"","source_page":1,"position":7,"is_ad":false,"sales_metric":"付款人数","extra":{"original_price":1099}},{"platform":"taobao","title":"小米Buds5Pro真无线降噪蓝牙耳机WiFi版无损音质","price":"¥1299.00","sales":"9500+人付款","shop_rating":4.8,"shop_name":"小米官方旗舰店","url":"https://detail.tmall.com/item.htm?id=748209155613\u0026spm=demo.card\u0026utm_source=demo_preview","item_id":"748209155613","image_url":"","source_page":1,"position":5,"is_ad":false,"sales_metric":"付款人数","extra":{"original_price":1299}},{"platform":"taobao","title":"Sony/索尼 WH-1000XM5 头戴式无线蓝牙降噪耳机旗舰","price":"¥2599.00","sales":"1.9万人付款","shop_rating":4.9,"shop_name":"索尼官方旗舰店","url":"https://detail.tmall.com/item.htm?id=728519430021\u0026spm=demo.card\u0026utm_source=demo_preview","item_id":"728519430021","image_url":"","source_page":2,"position":8,"is_ad":false,"sales_metric":"付款人数","extra":{"original_price":2999}},{"platform":"taobao","title":"【百亿补贴/活动价】森海塞尔MOMENTUM4无线耳机大馒头四蓝牙降噪耳机","price":"¥2327.03","sales":"1.2万人付款","shop_rating":4.8,"shop_name":"森海塞尔旗舰店","url":"https://detail.tmall.com/item.htm?id=689215073441\u0026spm=dup","item_id":"689215073441","image_url":"","source_page":2,"position":12,"is_ad":false,"sales_metric":"付款人数","extra":{"original_price":2799}},{"platform":"taobao","title":"无线降噪耳机 无效价格测试条目 taobao-1","price":"¥0.00","sales":"99","shop_rating":4.8,"shop_name":"演示测试店铺","url":"https://detail.tmall.com/item.htm?id=689215074341","item_id":"689215074341","image_url":"","source_page":2,"position":13,"is_ad":false,"sales_metric":"销量","extra":{}},{"platform":"taobao","title":"QCY H3 Pro主动降噪头戴式蓝牙耳机无线电竞长续航","price":"¥239.90","sales":"2.7万人付款","shop_rating":4.7,"shop_name":"qcy旗舰店","url":"https://detail.tmall.com/item.htm?id=745210983667\u0026spm=demo.card\u0026utm_source=demo_preview","item_id":"745210983667","image_url":"","source_page":2,"position":9,"is_ad":false,"sales_metric":"付款人数","extra":{"original_price":299}},{"platform":"taobao","title":"华为FreeBuds Pro 4无线蓝牙耳机悦彰高解析无损音质","price":"1499","sales":"3.1万人付款","shop_rating":4.9,"shop_name":"华为官方旗舰店","url":"https://detail.tmall.com/item.htm?id=742018356799\u0026spm=demo.card\u0026utm_source=demo_preview","item_id":"742018356799","image_url":"","source_page":2,"position":11,"is_ad":false,"sales_metric":"付款人数","extra":{"original_price":1499}},{"platform":"taobao","title":"漫步者W820NB双金标主动降噪无线蓝牙耳机头戴式","price":"券后¥349.00","sales":"4.6万人付款","shop_rating":4.8,"shop_name":"漫步者官方旗舰店","url":"https://item.taobao.com/item.htm?id=690128475522\u0026spm=demo.card\u0026utm_source=demo_preview","item_id":"690128475522","image_url":"","source_page":2,"position":10,"is_ad":false,"sales_metric":"付款人数","extra":{"original_price":399}},{"platform":"pdd","title":"无线降噪耳机 广告推广测试商品（非自然排序） 1","price":"¥99","sales":"10万+","shop_rating":4.9,"shop_name":"推广测试旗舰店","url":"https://mobile.yangkeduo.com/goods.html?goods_id=659018274344","item_id":"659018274344","image_url":"","source_page":1,"position":14,"is_ad":true,"sales_metric":"销量","extra":{}},{"platform":"pdd","title":"索尼WH-1000XM5头戴式无线蓝牙降噪耳机XM5国行","price":"2199.00","sales":"已拼1.3万+件","shop_rating":4.9,"shop_name":"品牌好货数码专营店","url":"https://mobile.yangkeduo.com/goods.html?goods_id=680192345611\u0026spm=demo.card\u0026utm_source=demo_preview","item_id":"680192345611","image_url":"","source_page":1,"position":5,"is_ad":false,"sales_metric":"已拼件数","extra":{"original_price":2599}},{"platform":"pdd","title":"QCY H3 主动降噪头戴蓝牙耳机重低音无线耳麦","price":"189.90","sales":"已拼4.2万件","shop_rating":4.7,"shop_name":"QCY数码官方旗舰店","url":"https://mobile.yangkeduo.com/goods.html?goods_id=654028391166\u0026spm=demo.card\u0026utm_source=demo_preview","item_id":"654028391166","image_url":"","source_page":1,"position":3,"is_ad":false,"sales_metric":"已拼件数","extra":{"original_price":229}},{"platform":"pdd","title":"弱水时砂琉璃X真无线主动降噪蓝牙耳机高音质","price":"¥299","sales":"已拼1.5万件","shop_rating":4.7,"shop_name":"弱水时砂数码店","url":"https://mobile.yangkeduo.com/goods.html?goods_id=659183027465\u0026spm=demo.card\u0026utm_source=demo_preview","item_id":"659183027465","image_url":"","source_page":1,"position":6,"is_ad":false,"sales_metric":"已拼件数","extra":{"original_price":369}},{"platform":"pdd","title":"小米Buds 5 半入耳式主动降噪蓝牙耳机独立录音","price":"¥699.00","sales":"已拼1.9万件","shop_rating":4.7,"shop_name":"小米品牌好货店","url":"https://mobile.yangkeduo.com/goods.html?goods_id=672019384551\u0026spm=demo.card\u0026utm_source=demo_preview","item_id":"672019384551","image_url":"","source_page":1,"position":2,"is_ad":false,"sales_metric":"已拼件数","extra":{"original_price":799}},{"platform":"pdd","title":"Bose QC45 二代消噪耳机无线蓝牙头戴式降噪耳麦","price":"¥1599","sales":"已拼6800+件","shop_rating":4.8,"shop_name":"Bose品牌授权店","url":"https://mobile.yangkeduo.com/goods.html?goods_id=659018273644\u0026spm=demo.card\u0026utm_source=demo_preview","item_id":"659018273644","image_url":"","source_page":1,"position":1,"is_ad":false,"sales_metric":"已拼件数","extra":{"original_price":1999}},{"platform":"pdd","title":"漫步者W820NB双金标主动降噪耳机头戴式蓝牙耳机","price":"319","sales":"已拼 2.8万件","shop_rating":4.8,"shop_name":"漫步者品牌好货店","url":"https://mobile.yangkeduo.com/goods.html?goods_id=651928304415\u0026spm=demo.card\u0026utm_source=demo_preview","item_id":"651928304415","image_url":"","source_page":1,"position":7,"is_ad":false,"sales_metric":"已拼件数","extra":{"original_price":369}},{"platform":"pdd","title":"OPPO Enco X3 真无线降噪蓝牙耳机旗舰音质耳机","price":"¥899","sales":"已拼9600+件","shop_rating":"5.8","shop_name":"OPPO官方授权店","url":"https://mobile.yangkeduo.com/goods.html?goods_id=681920374561\u0026spm=demo.card\u0026utm_source=demo_preview","item_id":"681920374561","image_url":"","source_page":1,"position":4,"is_ad":false,"sales_metric":"已拼件数","extra":{"original_price":999}},{"platform":"pdd","title":"FIIL CC Pro2 真无线主动降噪蓝牙耳机金属耳机","price":"¥399.00","sales":"已拼7400件","shop_rating":4.7,"shop_name":"FIIL影音旗舰店","url":"https://mobile.yangkeduo.com/goods.html?goods_id=662091837455\u0026spm=demo.card\u0026utm_source=demo_preview","item_id":"662091837455","image_url":"","source_page":2,"position":10,"is_ad":false,"sales_metric":"已拼件数","extra":{"original_price":499}},{"platform":"pdd","title":"倍思H1i头戴式主动降噪耳机蓝牙无线超长续航","price":"179","sales":"已拼2.4万+件","shop_rating":4.8,"shop_name":"倍思品牌好货店","url":"https://mobile.yangkeduo.com/goods.html?goods_id=677120394855\u0026spm=demo.card\u0026utm_source=demo_preview","item_id":"677120394855","image_url":"","source_page":2,"position":11,"is_ad":false,"sales_metric":"已拼件数","extra":{"original_price":209}},{"platform":"pdd","title":"绿联HiTune Max5c主动降噪头戴式蓝牙耳机长续航","price":"149.9","sales":"已拼3.6万+件","shop_rating":4.8,"shop_name":"绿联数码官方旗舰店","url":"https://mobile.yangkeduo.com/goods.html?goods_id=663819204477\u0026spm=demo.card\u0026utm_source=demo_preview","item_id":"663819204477","image_url":"","source_page":2,"position":8,"is_ad":false,"sales_metric":"已拼件数","extra":{"original_price":179}},{"platform":"pdd","title":"【百亿补贴/活动价】Bose QC45 二代消噪耳机无线蓝牙头戴式降噪耳麦","price":"¥1551.03","sales":"已拼6800+件","shop_rating":4.8,"shop_name":"Bose品牌授权店","url":"https://mobile.yangkeduo.com/goods.html?utm_medium=duplicate","item_id":"659018273644","image_url":"","source_page":2,"position":12,"is_ad":false,"sales_metric":"已拼件数","extra":{"original_price":1999}},{"platform":"pdd","title":"无线降噪耳机 无效价格测试条目 pdd-1","price":"¥0.00","sales":"99","shop_rating":4.8,"shop_name":"演示测试店铺","url":"https://mobile.yangkeduo.com/goods.html?goods_id=659018274544","item_id":"659018274544","image_url":"","source_page":2,"position":13,"is_ad":false,"sales_metric":"销量","extra":{}},{"platform":"pdd","title":"万魔 SonoFlow 头戴式主动降噪蓝牙耳机长续航","price":"¥399","sales":"已拼6200件","shop_rating":4.8,"shop_name":"1MORE万魔数码店","url":"https://mobile.yangkeduo.com/goods.html?goods_id=668201948573\u0026spm=demo.card\u0026utm_source=demo_preview","item_id":"668201948573","image_url":"","source_page":2,"position":9,"is_ad":false,"sales_metric":"已拼件数","extra":{"original_price":499}}],"method_notes":["排序默认按清洗后价格从低到高；相同价格按店铺评分、销量/评价热度排序。","去重键为平台+商品ID（缺失时使用规范化链接），跨平台与跨店铺报价保留。","京东搜索页公开数字通常是累计评价而非成交量，界面按 sales_metric 显示原始口径。","店铺评分仅接受 0–5 分制数值；百分制好评率或超出范围数值不会被伪装成店铺评分。","反爬与登录限制不会被绕过；实时失败时明确报错且不静默替换为演示数据。"],"is_initial_sample":true}</script>
+  <script>window.__STANDALONE_EXPORT__ = true;</script>
+  <script>
+(() => {
+  'use strict';
+
+  const PLATFORM_META = {
+    jd: { label: '京东', short: 'JD', color: '#e1251b' },
+    taobao: { label: '淘宝/天猫', short: '淘', color: '#ff6a00' },
+    pdd: { label: '拼多多', short: '拼', color: '#e02e24' },
+  };
+  const STATUS_LABELS = {
+    demo: '演示样本', ok: '采集成功', partial: '部分成功', login_required: '需要登录',
+    anti_bot: '风控拦截', network_error: '网络失败', http_error: 'HTTP 错误',
+    parse_empty: '未解析到商品', missing_dependency: '缺少浏览器组件', error: '适配器异常',
+  };
+  const $ = (selector, root = document) => root.querySelector(selector);
+  const $$ = (selector, root = document) => Array.from(root.querySelectorAll(selector));
+  const clone = (value) => JSON.parse(JSON.stringify(value));
+  const initialTemplate = JSON.parse($('#initial-report').textContent || 'null');
+
+  const esc = (value) => String(value ?? '').replace(/[&<>"']/g, (ch) => ({
+    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
+  }[ch]));
+
+  function safeUrl(value) {
+    const raw = String(value || '').trim();
+    if (!/^https?:\/\//i.test(raw) || /[\s"'<>]/.test(raw)) return '';
+    try {
+      const parsed = new URL(raw);
+      return parsed.protocol === 'http:' || parsed.protocol === 'https:' ? parsed.href : '';
+    } catch (_) {
+      return '';
+    }
+  }
+
+  function fmtMoney(value) {
+    if (value === null || value === undefined || Number.isNaN(Number(value))) return '—';
+    return '¥' + Number(value).toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  }
+
+  function fmtCompact(value) {
+    if (value === null || value === undefined) return '—';
+    const n = Number(value);
+    if (Math.abs(n) >= 10000) return (n / 10000).toFixed(1).replace(/\.0$/, '') + '万';
+    return n.toLocaleString('zh-CN', { maximumFractionDigits: 0 });
+  }
+
+  function truncate(value, length = 22) {
+    const text = String(value || '');
+    return text.length > length ? text.slice(0, length) + '…' : text;
+  }
+
+  function fmtTime(iso) {
+    if (!iso) return '';
+    const date = new Date(iso);
+    if (Number.isNaN(date.getTime())) return String(iso).replace('T', ' ').slice(0, 19);
+    return date.toLocaleString('zh-CN', { hour12: false, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' });
+  }
+
+  function platformTag(platform) {
+    const meta = PLATFORM_META[platform] || { label: platform, color: '#64748b' };
+    return `<span class="platform-tag ${esc(platform)}" style="${!PLATFORM_META[platform] ? 'color:' + esc(meta.color) : ''}">${esc(meta.label)}</span>`;
+  }
+
+  function badgeClass(label) {
+    if (label === '性价比首选') return 'badge-primary';
+    if (label === '当前最低价') return 'badge-green';
+    if (label === '热销高口碑') return 'badge-amber';
+    return 'badge-gray';
+  }
+
+  function badgesHtml(badges, limit = 2) {
+    const list = Array.isArray(badges) ? badges : [];
+    if (!list.length) return '<span class="missing-value">—</span>';
+    const visible = list.slice(0, limit).map((label) => `<span class="badge ${badgeClass(label)}">${esc(label)}</span>`).join('');
+    const more = list.length > limit ? `<span class="badge badge-gray" title="${esc(list.slice(limit).join('、'))}">+${list.length - limit}</span>` : '';
+    return visible + more;
+  }
+
+  function relativeMedianHtml(item) {
+    const pct = Number(item.price_vs_median_pct || 0);
+    if (Math.abs(pct) < 0.05) return '<span class="muted">接近中位价</span>';
+    return pct < 0
+      ? `<span style="color:#047857;font-weight:650">低 ${Math.abs(pct).toFixed(1)}%</span>`
+      : `<span style="color:#b45309">高 ${pct.toFixed(1)}%</span>`;
+  }
+
+  function toast(message, type = 'info', duration = 4200) {
+    const region = $('#toastRegion');
+    const node = document.createElement('div');
+    node.className = `toast ${type}`;
+    node.textContent = message;
+    region.appendChild(node);
+    while (region.children.length > 4) region.firstElementChild.remove();
+    window.setTimeout(() => {
+      node.style.opacity = '0';
+      node.style.transition = 'opacity .2s';
+      window.setTimeout(() => node.remove(), 220);
+    }, duration);
+  }
+
+  const tooltip = document.createElement('div');
+  tooltip.className = 'chart-tooltip';
+  tooltip.id = 'chartTooltip';
+  document.body.appendChild(tooltip);
+
+  function showTooltip(event, html) {
+    tooltip.innerHTML = html;
+    tooltip.style.display = 'block';
+    const margin = 14;
+    const width = tooltip.offsetWidth || 240;
+    const height = tooltip.offsetHeight || 90;
+    let left = event.clientX + margin;
+    let top = event.clientY + margin;
+    if (left + width > window.innerWidth - 10) left = event.clientX - width - margin;
+    if (top + height > window.innerHeight - 10) top = event.clientY - height - margin;
+    tooltip.style.left = Math.max(8, left) + 'px';
+    tooltip.style.top = Math.max(8, top) + 'px';
+  }
+
+  function hideTooltip() {
+    tooltip.style.display = 'none';
+  }
+
+  const state = {
+    report: clone(initialTemplate),
+    selected: new Set((initialTemplate.default_compare_keys || []).slice(0, 4)),
+    exampleView: 'paired',
+    jsonScenario: 'duplicate',
+    hiddenSeries: new Set(),
+    showMedian: true,
+    running: false,
+    filters: { query: '', platform: 'all', badge: 'all', maxPrice: '', sort: 'price_asc' },
+  };
+
+  function selectedItems() {
+    const map = new Map((state.report.items || []).map((item) => [item.item_key, item]));
+    return Array.from(state.selected).map((key) => map.get(key)).filter(Boolean);
+  }
+
+  function renderAll() {
+    document.title = `${state.report.keyword} · PriceLens 比价雷达`;
+    renderContext();
+    renderSourceNotice();
+    renderExample();
+    renderRecommendations();
+    renderCompare();
+    renderItemsTable();
+    renderTrend();
+    renderDiagnostics();
+  }
+
+  function renderContext() {
+    const report = state.report;
+    const stats = report.stats || {};
+    $('#contextKeyword').textContent = report.keyword || '—';
+    const modeBadge = $('#contextModeBadge');
+    modeBadge.textContent = report.mode === 'demo' ? '演示数据 · 非实时' : '实时采集结果';
+    modeBadge.classList.toggle('live', report.mode !== 'demo');
+    $('#contextTime').textContent = `${fmtTime(report.collected_at)} 生成 · 用时 ${Number(report.duration_ms || 0).toLocaleString()} ms`;
+    $('#contextRight').textContent = `run_id: ${report.run_id} · 默认价格升序`;
+
+    const topRec = (report.recommendations || [])[0];
+    const lowest = (report.items || [])[0];
+    const removedTotal = Number(stats.invalid_count || 0) + Number(stats.filtered_count || 0);
+    const kpis = [
+      {
+        label: '有效商品报价', value: String(stats.final_count || 0), suffix: '件', icon: '▦',
+        sub: `原始 ${stats.raw_count || 0} · 去重 ${stats.duplicate_count || 0} · 剔除 ${removedTotal}`,
+        title: `重复 ${stats.duplicate_count || 0} 条，无效价格/标题 ${stats.invalid_count || 0} 条，推广位 ${stats.filtered_count || 0} 条`,
+      },
+      {
+        label: '样本最低价格', value: stats.min_price === null ? '—' : fmtMoney(stats.min_price).replace('¥', ''), prefix: stats.min_price === null ? '' : '¥', icon: '↓',
+        sub: lowest ? `${(PLATFORM_META[lowest.platform] || {}).label || lowest.platform} · ${truncate(lowest.title, 18)}` : '暂无有效报价', rawValue: true,
+      },
+      {
+        label: '样本中位价', value: stats.median_price === null ? '—' : fmtMoney(stats.median_price).replace('¥', ''), prefix: stats.median_price === null ? '' : '¥', icon: '≈',
+        sub: stats.mean_price === null ? '暂无统计' : `均值 ${fmtMoney(stats.mean_price)} · P75 ${fmtMoney(stats.p75_price)}`, rawValue: true,
+      },
+      {
+        label: '最高性价比得分', value: stats.top_value_score === null || stats.top_value_score === undefined ? '—' : Number(stats.top_value_score).toFixed(1), suffix: '/ 100', icon: '★',
+        sub: topRec ? truncate(topRec.title, 21) : '暂无推荐结果', highlight: true,
+      },
+      {
+        label: '趋势覆盖天数', value: String((report.trend && report.trend.point_days) || 0), suffix: '天', icon: '⌁',
+        sub: `${(report.trend && report.trend.observation_rows) || 0} 条快照观测 · SQLite 历史`,
+      },
+    ];
+
+    $('#kpiGrid').innerHTML = kpis.map((kpi) => {
+      let valueMarkup = '';
+      if (kpi.rawValue) {
+        valueMarkup = `<small>${esc(kpi.prefix || '')}</small>${esc(kpi.value)}`;
+      } else {
+        valueMarkup = `${esc(kpi.value)}${kpi.suffix ? ` <small>${esc(kpi.suffix)}</small>` : ''}`;
+      }
+      return `<article class="card kpi-card ${kpi.highlight ? 'highlight-kpi' : ''}">
+        <div class="kpi-top"><span>${esc(kpi.label)}</span><span class="kpi-icon" aria-hidden="true">${esc(kpi.icon)}</span></div>
+        <div class="kpi-value">${valueMarkup}</div>
+        <div class="kpi-sub" title="${esc(kpi.title || kpi.sub)}">${esc(kpi.sub)}</div>
+      </article>`;
+    }).join('');
+
+    $('#platformStrip').innerHTML = (report.platforms || []).map((platform) => {
+      const meta = PLATFORM_META[platform.platform] || { short: '店', color: '#64748b' };
+      const items = (report.items || []).filter((item) => item.platform === platform.platform);
+      const minPrice = items.length ? items[0].price : null;
+      const statusText = STATUS_LABELS[platform.status] || platform.status;
+      return `<div class="platform-mini-card">
+        <div class="platform-mini-left">
+          <span class="platform-mini-logo" style="background:${esc(meta.color)}">${esc(meta.short)}</span>
+          <div><strong>${esc(platform.label || meta.label)}</strong><small>${esc(statusText)} · 原始 ${platform.count} 条</small></div>
+        </div>
+        <div class="platform-mini-stats">有效 <strong>${platform.clean_count || 0}</strong> 件<br><span>${minPrice !== null ? '最低 ' + fmtMoney(minPrice) : '无有效报价'}</span></div>
+      </div>`;
+    }).join('');
+  }
+
+  function renderSourceNotice() {
+    const report = state.report;
+    const banner = $('#sourceBanner');
+    let kind = 'demo';
+    let prefix = '演示数据 · 非实时行情：';
+    if (report.mode === 'live' && (!report.items || !report.items.length)) {
+      kind = 'warn';
+      prefix = '实时采集未产出结果（未用演示数据兜底）：';
+    } else if (report.mode === 'live' && report.status === 'partial') {
+      kind = 'demo';
+      prefix = '实时采集部分成功：';
+    } else if (report.mode !== 'demo') {
+      kind = 'live';
+      prefix = '实时采集结果：';
+    }
+    banner.className = `source-banner ${kind}`;
+    banner.innerHTML = `<span aria-hidden="true">${kind === 'live' ? '●' : kind === 'warn' ? '▲' : '◆'}</span><div><strong>${esc(prefix)}</strong>${esc(report.source_notice || '')}</div>`;
+    const modeInput = $('input[name="mode"]:checked');
+    $('#liveHelpBanner').hidden = !(report.mode === 'live' || (modeInput && modeInput.value === 'live'));
+  }
+
+  function rawSubset(raw) {
+    const keys = ['platform', 'title', 'price', 'sales', 'shop_rating', 'shop_name', 'url', 'item_id', 'source_page', 'is_ad', 'sales_metric', 'extra'];
+    return Object.fromEntries(keys.filter((key) => raw && raw[key] !== undefined).map((key) => [key, raw[key]]));
+  }
+
+  function cleanSubset(item) {
+    if (!item) return { 处理结果: '未进入有效商品集合' };
+    const keys = ['platform', 'title', 'price', 'original_price', 'sales', 'sales_metric', 'shop_rating', 'shop_name', 'url', 'source_page', 'value_score', 'badges', 'quality_notes', 'merged_duplicates'];
+    const result = Object.fromEntries(keys.map((key) => [key, item[key]]));
+    result.item_key = item.item_key;
+    return result;
+  }
+
+  function getJsonScenario() {
+    const report = state.report;
+    const rawList = report.raw_items || [];
+    const products = report.items || [];
+    const scenario = state.jsonScenario;
+
+    if (scenario === 'duplicate') {
+      const target = products.find((item) => item.merged_duplicates > 0);
+      if (target) {
+        const matches = rawList.filter((raw) => raw.platform === target.platform && String(raw.item_id) === String(target.item_id));
+        return {
+          leftTitle: `同源原始候选（${matches.length} 条跨页/活动记录）`,
+          rightTitle: '清洗后合并结果（1 个 Product）',
+          left: matches.map(rawSubset),
+          right: cleanSubset(target),
+          note: `合并规则：平台 + 商品 ID（${target.platform}:${target.item_id}）相同；补全缺失字段，若重复报价更低则取较低价，并写入 merged_duplicates=${target.merged_duplicates}。`,
+        };
+      }
+      state.jsonScenario = 'normal';
+    }
+
+    if (scenario === 'invalid') {
+      const example = (report.stats.removed_examples || [])[0];
+      const matching = example
+        ? rawList.filter((raw) => raw.platform === example.platform && (raw.is_ad || String(raw.price) === String(example.raw_price))).slice(0, 2)
+        : [];
+      const first = matching[0] || rawList.find((raw) => raw.is_ad) || rawList[rawList.length - 1];
+      if (first) {
+        const exampleForFirst = (report.stats.removed_examples || []).find((row) => row.platform === first.platform && String(row.raw_price) === String(first.price))
+          || { reason: first.is_ad ? '广告/推广位，不参与自然商品排序' : '价格缺失或超出合理范围', category: first.is_ad ? 'filtered' : 'invalid' };
+        return {
+          leftTitle: '被剔除的原始候选记录',
+          rightTitle: '清洗决策与剔除原因（保留审计证据）',
+          left: [rawSubset(first)],
+          right: {
+            处理结果: exampleForFirst.category === 'filtered' ? '过滤（推广位）' : '剔除（无效记录）',
+            platform: first.platform,
+            raw_price: first.price,
+            is_ad: first.is_ad,
+            reason: exampleForFirst.reason,
+            是否进入价格排序: false,
+          },
+          note: '剔除不会静默删除证据：原始记录仍保留在 raw_items 和 JSON 导出中，剔除原因与平台进入 removed_examples。',
+        };
+      }
+    }
+
+    const chosenRaw = rawList.find((raw) => {
+      const price = parseFloat(String(raw.price || '').replace(/[^\d.]/g, ''));
+      return !raw.is_ad && price > 0 && products.some((p) => p.platform === raw.platform && p.item_id === String(raw.item_id || ''));
+    }) || rawList[0];
+    const cleanMatch = chosenRaw
+      ? products.find((p) => p.platform === chosenRaw.platform && p.item_id && p.item_id === String(chosenRaw.item_id)) || products[0]
+      : products[0];
+    return {
+      leftTitle: '清洗前 RawItem（原始字符串字段）',
+      rightTitle: '清洗后 Product（标准化数值字段）',
+      left: chosenRaw ? rawSubset(chosenRaw) : {},
+      right: cleanSubset(cleanMatch),
+      note: '价格、销量与店铺评分同时保留 raw_price / raw_sales / raw_shop_rating；URL 去掉 spm、utm_* 等追踪参数，展示排序使用标准化后的数值 price。',
+    };
+  }
+
+  function renderExample() {
+    const report = state.report;
+    const stats = report.stats || {};
+    const steps = stats.pipeline || [];
+    $('#pipelineSteps').innerHTML = steps.map((step, index) => `<div class="pipeline-step">
+      <div class="pipeline-step-top"><span>${esc(step.stage)}</span><b>0${index + 1}</b></div>
+      <strong>${Number(step.count || 0)}</strong>
+      <p title="${esc(step.detail)}">${esc(step.detail)}</p>
+    </div>`).join('');
+    $('#exampleBadge').textContent = report.is_initial_sample ? '首屏内置示例 · 非实时行情' : `本次${report.mode === 'demo' ? '演示' : '实时'}运行输出`;
+
+    $$('#exampleViewTabs button').forEach((button) => {
+      const active = button.dataset.exampleView === state.exampleView;
+      button.setAttribute('aria-selected', active ? 'true' : 'false');
+    });
+    $('#jsonScenarioBar').hidden = state.exampleView !== 'json';
+    $('#jsonScenarioSelect').value = state.jsonScenario;
+
+    const rawList = report.raw_items || [];
+    const cleanList = report.items || [];
+    const rawRows = rawList.slice(0, 10).map((raw) => {
+      const numeric = parseFloat(String(raw.price ?? '').replace(/[^\d.-]/g, ''));
+      const invalidPrice = !(numeric > 0);
+      const ratingText = raw.shop_rating === null || raw.shop_rating === undefined || raw.shop_rating === '' ? '<span class="missing-value">空</span>' : esc(raw.shop_rating);
+      return `<tr>
+        <td class="title-cell" title="${esc(raw.title)}">${platformTag(raw.platform)}<br><span style="display:inline-block;margin-top:3px">${esc(truncate(raw.title, 25))}</span></td>
+        <td><span class="${invalidPrice ? 'raw-error' : 'price-mono'}">${esc(raw.price ?? 'null')}</span></td>
+        <td>${esc(raw.sales ?? '—')}</td>
+        <td>${ratingText}</td>
+        <td>P${esc(raw.source_page || 1)} ${raw.is_ad ? '<span class="raw-ad">广告</span>' : ''}</td>
+      </tr>`;
+    }).join('');
+
+    const cleanRows = cleanList.slice(0, 10).map((item, index) => `<tr>
+      <td class="title-cell" title="${esc(item.title)}"><strong style="color:#64748b;margin-right:4px">${index + 1}.</strong>${esc(item.title)}</td>
+      <td class="price-mono" style="color:#dc2626">${fmtMoney(item.price)}</td>
+      <td>${esc(item.sales_text)}<br><small style="color:#64748b">${esc(item.sales_metric)}</small></td>
+      <td>${item.shop_rating !== null ? esc(item.shop_rating.toFixed(1)) : '<span class="missing-value">暂无</span>'}</td>
+      <td><strong>${Number(item.value_score).toFixed(1)}</strong></td>
+      <td>${safeUrl(item.url) ? `<a class="link-btn" href="${esc(safeUrl(item.url))}" target="_blank" rel="noopener noreferrer">链接 ↗</a>` : '—'}</td>
+    </tr>`).join('');
+
+    const rawPane = `<div class="example-pane">
+      <div class="pane-head"><strong><span class="pane-step-pill">RAW</span>原始采集输入（未清洗）</strong><span>共 ${rawList.length} 条 · 展示前 10 条原始顺序</span></div>
+      <div class="pane-table-scroll"><table class="mini-table"><thead><tr><th>平台 / 商品</th><th>原始价格</th><th>原始销量</th><th>评分</th><th>来源</th></tr></thead><tbody>${rawRows || '<tr><td colspan="5" class="empty-chart">本次没有原始候选记录</td></tr>'}</tbody></table></div>
+    </div>`;
+    const cleanPane = `<div class="example-pane">
+      <div class="pane-head"><strong><span class="pane-step-pill">CLEAN</span>清洗去重输出（价格升序）</strong><span>有效 ${cleanList.length} 条 · 价格严格升序</span></div>
+      <div class="pane-table-scroll"><table class="mini-table"><thead><tr><th>有效商品（排名）</th><th>价格</th><th>销量 / 口径</th><th>评分</th><th>性价比</th><th>链接</th></tr></thead><tbody>${cleanRows || '<tr><td colspan="6" class="empty-chart">没有通过清洗的有效商品</td></tr>'}</tbody></table></div>
+    </div>`;
+
+    if (state.exampleView === 'paired') {
+      $('#exampleContent').innerHTML = `<div class="example-grid">${rawPane}${cleanPane}</div>`;
+    } else if (state.exampleView === 'raw') {
+      $('#exampleContent').innerHTML = `<div class="example-grid single">${rawPane}</div>`;
+    } else if (state.exampleView === 'clean') {
+      $('#exampleContent').innerHTML = `<div class="example-grid single">${cleanPane}</div>`;
+    } else {
+      const pair = getJsonScenario();
+      $('#jsonScenarioSelect').value = state.jsonScenario;
+      $('#exampleContent').innerHTML = `<div class="json-grid">
+        <div class="json-box"><div class="json-box-head">${esc(pair.leftTitle)}</div><pre>${esc(JSON.stringify(pair.left, null, 2))}</pre></div>
+        <div class="json-box"><div class="json-box-head">${esc(pair.rightTitle)}</div><pre>${esc(JSON.stringify(pair.right, null, 2))}</pre></div>
+        <div class="mapping-note"><strong>对应关系说明：</strong>${esc(pair.note)}</div>
+      </div>`;
+    }
+  }
+
+  function renderRecommendations() {
+    const recommendations = state.report.recommendations || [];
+    if (!recommendations.length) {
+      $('#recommendationGrid').innerHTML = `<div class="card empty-chart" style="grid-column:1/-1"><strong>当前没有可推荐的商品</strong><span>查看下方“采集诊断”了解各平台未返回数据的原因；工具不会拿演示商品冒充实时推荐。</span></div>`;
+      return;
+    }
+    $('#recommendationGrid').innerHTML = recommendations.map((item, index) => {
+      const isSelected = state.selected.has(item.item_key);
+      const score = Number(item.value_score || 0);
+      return `<article class="card rec-card rank-${index + 1}">
+        <div class="rec-top">
+          <div><span class="rec-rank">TOP ${index + 1} · 性价比推荐</span><div style="margin-top:9px">${platformTag(item.platform)}</div></div>
+          <div class="score-orb" style="--score:${Math.max(0, Math.min(100, score))}" title="性价比得分 ${score}/100"><span>${score.toFixed(1)}</span></div>
+        </div>
+        <h3 class="rec-title" title="${esc(item.title)}">${esc(item.title)}</h3>
+        <div class="rec-shop">${esc(item.shop_name)}</div>
+        <div class="rec-price-row"><span class="rec-price"><small>¥</small>${Number(item.price).toLocaleString('zh-CN', { minimumFractionDigits: 2 })}</span>${item.original_price && item.original_price > item.price ? `<span class="rec-old-price">¥${Number(item.original_price).toFixed(0)}</span>` : ''}${relativeMedianHtml(item)}</div>
+        <div class="rec-metrics"><span>${esc(item.sales_metric)}：<strong>${esc(item.sales_text)}</strong></span><span>店铺评分：<strong>${item.shop_rating !== null ? item.shop_rating.toFixed(1) : '暂无'}</strong></span></div>
+        <ul class="reason-list">${(item.recommendation_reasons || []).map((reason) => `<li>${esc(reason)}</li>`).join('')}</ul>
+        <div class="rec-actions">
+          <button type="button" class="btn ${isSelected ? 'btn-primary' : 'btn-secondary'} btn-sm" data-toggle-compare="${esc(item.item_key)}">${isSelected ? '✓ 已在对比' : '+ 加入对比'}</button>
+          ${safeUrl(item.url) ? `<a class="btn btn-secondary btn-sm" href="${esc(safeUrl(item.url))}" target="_blank" rel="noopener noreferrer">${item.source_mode === 'demo' ? '示例链接' : '去平台核对'} ↗</a>` : ''}
+        </div>
+      </article>`;
+    }).join('');
+  }
+
+  function toggleCompare(key) {
+    if (!key) return;
+    if (state.selected.has(key)) {
+      state.selected.delete(key);
+    } else {
+      if (state.selected.size >= 4) {
+        toast('最多同时对比 4 件商品；请先移除一个已选商品。', 'warn');
+        return;
+      }
+      state.selected.add(key);
+    }
+    renderRecommendations();
+    renderCompare();
+    renderItemsTable();
+  }
+
+  function renderCompare() {
+    const selected = selectedItems().sort((a, b) => a.price - b.price);
+    $('#selectedCounter').textContent = `已选 ${selected.length}/4`;
+    $('#compareSelectionBar').innerHTML = selected.length
+      ? selected.map((item) => `<span class="selection-chip"><i style="background:${esc((PLATFORM_META[item.platform] || {}).color || '#64748b')}"></i><span title="${esc(item.title)}">${esc(truncate(item.title, 22))} · ${fmtMoney(item.price)}</span><button type="button" data-remove-compare="${esc(item.item_key)}" aria-label="移出 ${esc(item.title)}">×</button></span>`).join('') + `<span class="selection-hint">还可添加 ${4 - selected.length} 件（最多 4 件）</span>`
+      : '<span class="selection-hint">尚未选择商品。可在下方明细表勾选，点击散点，或选择“各平台最低价”。</span>';
+
+    renderScatterChart();
+    renderCompareBars(selected);
+    renderComparisonMatrix(selected);
+  }
+
+  function niceTicks(min, max, count = 5) {
+    if (!Number.isFinite(min) || !Number.isFinite(max)) return [0, 1];
+    if (max - min < 1e-9) {
+      const delta = Math.max(Math.abs(min) * 0.08, 10);
+      min -= delta;
+      max += delta;
+    }
+    const rough = (max - min) / count;
+    const power = Math.pow(10, Math.floor(Math.log10(Math.max(rough, 1e-9))));
+    const fraction = rough / power;
+    const niceFraction = fraction <= 1 ? 1 : fraction <= 2 ? 2 : fraction <= 5 ? 5 : 10;
+    const step = niceFraction * power;
+    const start = Math.floor(min / step) * step;
+    const end = Math.ceil(max / step) * step;
+    const ticks = [];
+    for (let value = start; value <= end + step * 0.01; value += step) ticks.push(Number(value.toFixed(6)));
+    return ticks;
+  }
+
+  function renderScatterChart() {
+    const items = state.report.items || [];
+    const container = $('#scatterChart');
+    if (!items.length) {
+      container.innerHTML = '<div class="empty-chart"><strong>暂无散点数据</strong><span>有效商品出现后会自动绘制价格 × 性价比分布。</span></div>';
+      return;
+    }
+    const W = 540, H = 330, L = 48, R = 22, T = 20, B = 48;
+    const plotW = W - L - R, plotH = H - T - B;
+    const prices = items.map((item) => Number(item.price));
+    const rawMin = Math.min(...prices), rawMax = Math.max(...prices);
+    const pad = (rawMax - rawMin) * 0.07 || Math.max(rawMin * 0.08, 10);
+    const ticks = niceTicks(Math.max(0, rawMin - pad), rawMax + pad, 5);
+    const minX = ticks[0], maxX = ticks[ticks.length - 1];
+    const x = (value) => L + ((value - minX) / Math.max(1e-9, maxX - minX)) * plotW;
+    const y = (value) => T + plotH - (value / 100) * plotH;
+
+    const medianPrice = Number((state.report.stats || {}).median_price || 0);
+    const scores = items.map((item) => Number(item.value_score)).sort((a, b) => a - b);
+    const medianScore = scores[Math.floor(scores.length / 2)] || 50;
+    let svg = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="价格与性价比散点图，越靠左上性价比越高">`;
+    for (let tick = 0; tick <= 100; tick += 25) {
+      const yy = y(tick);
+      svg += `<line x1="${L}" y1="${yy}" x2="${W - R}" y2="${yy}" stroke="#e8eef6" stroke-width="1"/><text x="${L - 8}" y="${yy + 4}" text-anchor="end" font-size="10" fill="#64748b">${tick}</text>`;
+    }
+    ticks.forEach((tick) => {
+      const xx = x(tick);
+      svg += `<line x1="${xx}" y1="${T}" x2="${xx}" y2="${H - B}" stroke="#f1f5f9"/><text x="${xx}" y="${H - B + 17}" text-anchor="middle" font-size="10" fill="#64748b">${tick >= 10000 ? (tick / 10000) + '万' : tick}</text>`;
+    });
+    svg += `<text x="${L - 4}" y="${T + 2}" font-size="9.5" fill="#94a3b8">分</text>`;
+    svg += `<line x1="${x(medianPrice)}" y1="${T}" x2="${x(medianPrice)}" y2="${H - B}" stroke="#94a3b8" stroke-dasharray="4 4"/><line x1="${L}" y1="${y(medianScore)}" x2="${W - R}" y2="${y(medianScore)}" stroke="#94a3b8" stroke-dasharray="4 4"/>`;
+    svg += `<text x="${L + plotW * .25}" y="${T + 13}" text-anchor="middle" font-size="10" fill="#059669" font-weight="700">低价 · 高性价比区</text>`;
+    svg += `<text x="${L + plotW / 2}" y="${H - 8}" text-anchor="middle" font-size="10.5" fill="#64748b">价格（元）→</text>`;
+
+    items.forEach((item) => {
+      const color = (PLATFORM_META[item.platform] || {}).color || '#64748b';
+      const selected = state.selected.has(item.item_key);
+      const radius = item.shop_rating !== null ? 8 : 6.5;
+      svg += `<circle class="scatter-point" data-scatter-key="${esc(item.item_key)}" cx="${x(item.price).toFixed(1)}" cy="${y(item.value_score).toFixed(1)}" r="${selected ? radius + 2 : radius}" fill="${color}" fill-opacity="${selected ? '.95' : '.74'}" stroke="${selected ? '#0f172a' : '#fff'}" stroke-width="${selected ? 2.5 : 1.5}"/>`;
+    });
+    svg += '</svg>';
+    container.innerHTML = svg;
+
+    $$('[data-scatter-key]', container).forEach((node) => {
+      const item = items.find((candidate) => candidate.item_key === node.dataset.scatterKey);
+      if (!item) return;
+      node.addEventListener('pointermove', (event) => showTooltip(event, `<strong>${esc(truncate(item.title, 32))}</strong><br>${esc((PLATFORM_META[item.platform] || {}).label)} · ${fmtMoney(item.price)}<br>性价比 <b style="color:#6ee7b7">${Number(item.value_score).toFixed(1)}</b> · 评分 ${item.shop_rating !== null ? item.shop_rating : '暂无'}<br><span style="color:#94a3b8">点击${state.selected.has(item.item_key) ? '移出' : '加入'}横向对比</span>`));
+      node.addEventListener('pointerleave', hideTooltip);
+      node.addEventListener('click', () => { hideTooltip(); toggleCompare(item.item_key); });
+    });
+  }
+
+  function renderCompareBars(selected) {
+    const container = $('#comparePriceChart');
+    if (!selected.length) {
+      container.innerHTML = '<div class="empty-chart"><strong>请选择 2–4 件商品</strong><span>勾选表格复选框、点击左侧散点，或点击上方“各平台最低价”。</span></div>';
+      return;
+    }
+    const W = 650, rowH = 58, T = 14, B = 34, L = 225, R = 92;
+    const H = Math.max(220, selected.length * rowH + T + B);
+    const plotW = W - L - R;
+    const maxPrice = Math.max(...selected.map((item) => item.price), 1) * 1.08;
+    let svg = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="已选商品价格横条对比图">`;
+    [0, 0.5, 1].forEach((ratio) => {
+      const xx = L + plotW * ratio;
+      svg += `<line x1="${xx}" y1="${T}" x2="${xx}" y2="${H - B}" stroke="#edf2f7"/><text x="${xx}" y="${H - B + 18}" text-anchor="middle" font-size="10" fill="#94a3b8">${fmtMoney(maxPrice * ratio).replace('.00', '')}</text>`;
+    });
+    selected.forEach((item, index) => {
+      const yTop = T + index * rowH;
+      const barW = Math.max(4, (item.price / maxPrice) * plotW);
+      const color = (PLATFORM_META[item.platform] || {}).color || '#64748b';
+      const labelX = Math.min(L + barW + 8, W - R + 2);
+      svg += `<g><title>${esc(item.title)}：${fmtMoney(item.price)}，性价比 ${item.value_score}</title>
+        <text x="${L - 12}" y="${yTop + 21}" text-anchor="end" font-size="11.5" font-weight="700" fill="#1e293b">${esc(truncate(item.title, 17))}</text>
+        <text x="${L - 12}" y="${yTop + 38}" text-anchor="end" font-size="10" fill="#64748b">${esc((PLATFORM_META[item.platform] || {}).label)} · 评分 ${item.shop_rating !== null ? item.shop_rating : '暂无'}</text>
+        <rect x="${L}" y="${yTop + 13}" width="${plotW}" height="24" rx="6" fill="#f1f5f9"/>
+        <rect x="${L}" y="${yTop + 13}" width="${barW}" height="24" rx="6" fill="${color}" fill-opacity=".88"/>
+        <text x="${labelX}" y="${yTop + 30}" font-size="12" font-weight="800" fill="#0f172a">${fmtMoney(item.price).replace('.00', '')}</text>
+      </g>`;
+    });
+    svg += `<text x="${L + plotW / 2}" y="${H - 4}" text-anchor="middle" font-size="10" fill="#94a3b8">单位：人民币元（按已选最高价缩放）</text></svg>`;
+    container.innerHTML = svg;
+  }
+
+  function renderComparisonMatrix(selected) {
+    const container = $('#compareMatrix');
+    if (!selected.length) {
+      container.innerHTML = '<div class="empty-chart"><strong>暂无对比项</strong><span>建议至少选择 2 件同规格商品，比较价差是否值得牺牲评分或热度。</span></div>';
+      return;
+    }
+    const minPrice = Math.min(...selected.map((item) => item.price));
+    const minKnownRating = selected.filter((item) => item.shop_rating !== null);
+    const maxRating = minKnownRating.length ? Math.max(...minKnownRating.map((item) => item.shop_rating)) : null;
+    const maxScore = Math.max(...selected.map((item) => item.value_score));
+    const cell = (content, best = false, extraClass = '') => `<td class="${best ? 'best-cell ' : ''}${extraClass}">${content}</td>`;
+
+    const rows = [
+      ['到手价格', (item) => cell(`<span class="${item.price === minPrice ? 'best-price' : ''} price-text">${fmtMoney(item.price)}</span>${item.price === minPrice ? '<div class="sort-ok">所选最低</div>' : ''}`, item.price === minPrice)],
+      ['相对样本中位价', (item) => cell(relativeMedianHtml(item))],
+      ['平台与店铺', (item) => cell(`${platformTag(item.platform)}<div style="margin-top:5px;font-size:11px;color:#475569">${esc(item.shop_name)}</div>`)],
+      ['销量 / 评价口径', (item) => cell(`<strong>${esc(item.sales_text)}</strong><div style="font-size:10.5px;color:#64748b;margin-top:3px">${esc(item.sales_metric)}</div>`)],
+      ['店铺评分', (item) => cell(item.shop_rating !== null ? `<span class="rating-value">${item.shop_rating.toFixed(1)} / 5</span>` : '<span class="missing-value">未公开</span>', item.shop_rating !== null && item.shop_rating === maxRating)],
+      ['性价比得分', (item) => cell(`<strong class="score-number">${Number(item.value_score).toFixed(1)}</strong><div class="mini-score-bar"><i style="width:${Math.min(100, item.value_score)}%"></i></div>`, item.value_score === maxScore)],
+      ['原始价格展示', (item) => cell(`<span style="font-family:var(--mono);font-size:11px">${esc(item.raw_price)}</span>`)],
+      ['数据质量备注', (item) => cell((item.quality_notes || []).length ? `<span style="font-size:11px;color:#92400e">${esc(item.quality_notes.join('；'))}</span>` : '<span class="missing-value">无异常提示</span>')],
+      ['推荐标注', (item) => cell(badgesHtml(item.badges, 4))],
+      ['外部链接', (item) => cell(safeUrl(item.url) ? `<a class="link-btn" href="${esc(safeUrl(item.url))}" target="_blank" rel="noopener noreferrer">打开商品页 ↗</a>` : '<span class="missing-value">链接不可用</span>')],
+    ];
+    container.innerHTML = `<table class="data-table matrix-table"><thead><tr><th class="matrix-metric-col">对比维度</th>${selected.map((item) => `<th class="matrix-product-head">${esc(item.title)}</th>`).join('')}</tr></thead><tbody>${rows.map(([label, render]) => `<tr><td class="matrix-metric-col">${esc(label)}</td>${selected.map(render).join('')}</tr>`).join('')}</tbody></table>${selected.length < 2 ? '<p class="small-muted" style="margin:8px 2px 0">提示：当前只选择了 1 件商品，可继续勾选其他商品形成横向对照。</p>' : ''}`;
+  }
+
+  function resetFilterControls() {
+    state.filters = { query: '', platform: 'all', badge: 'all', maxPrice: '', sort: 'price_asc' };
+    $('#filterQuery').value = '';
+    $('#filterPlatform').value = 'all';
+    $('#filterBadge').value = 'all';
+    $('#filterMaxPrice').value = '';
+    $('#filterSort').value = 'price_asc';
+  }
+
+  function renderItemsTable() {
+    const allItems = state.report.items || [];
+    const filters = state.filters;
+    let items = allItems.filter((item) => {
+      const query = filters.query.trim().toLowerCase();
+      if (query && !`${item.title} ${item.shop_name}`.toLowerCase().includes(query)) return false;
+      if (filters.platform !== 'all' && item.platform !== filters.platform) return false;
+      if (filters.badge !== 'all' && !(item.badges || []).includes(filters.badge)) return false;
+      if (filters.maxPrice !== '' && Number(filters.maxPrice) > 0 && item.price > Number(filters.maxPrice)) return false;
+      return true;
+    });
+    const comparators = {
+      price_asc: (a, b) => a.price - b.price || (b.shop_rating || 0) - (a.shop_rating || 0),
+      price_desc: (a, b) => b.price - a.price,
+      score_desc: (a, b) => b.value_score - a.value_score || a.price - b.price,
+      sales_desc: (a, b) => (b.sales || 0) - (a.sales || 0) || a.price - b.price,
+      rating_desc: (a, b) => (b.shop_rating || 0) - (a.shop_rating || 0) || a.price - b.price,
+    };
+    items = items.slice().sort(comparators[filters.sort] || comparators.price_asc);
+    const sortLabels = { price_asc: '价格从低到高', price_desc: '价格从高到低', score_desc: '性价比从高到低', sales_desc: '销量/评价从高到低', rating_desc: '店铺评分从高到低' };
+    $('#tableMeta').innerHTML = `<span>当前显示 <strong>${items.length}</strong> / ${allItems.length} 件有效商品</span><span>排序：${esc(sortLabels[filters.sort] || filters.sort)} · 勾选最多 4 件对比</span>`;
+
+    $('#itemsBody').innerHTML = items.length ? items.map((item, index) => {
+      const selected = state.selected.has(item.item_key);
+      const note = (item.quality_notes || []).length ? `<span title="${esc(item.quality_notes.join('；'))}" style="color:#d97706;cursor:help;font-weight:800"> ⓘ</span>` : '';
+      return `<tr class="${selected ? 'is-selected' : ''}" data-row-key="${esc(item.item_key)}">
+        <td class="checkbox-col"><input type="checkbox" data-compare-check="${esc(item.item_key)}" ${selected ? 'checked' : ''} aria-label="对比 ${esc(item.title)}"></td>
+        <td class="rank-col">${index + 1}</td>
+        <td class="product-cell">
+          <div class="product-name-line">${safeUrl(item.url) ? `<a class="product-title-link" href="${esc(safeUrl(item.url))}" target="_blank" rel="noopener noreferrer" title="${esc(item.title)}">${esc(item.title)}</a>` : `<span class="product-title-link" title="${esc(item.title)}">${esc(item.title)}</span>`}${note}</div>
+          <div class="product-shop-line" title="${esc(item.shop_name)}">${esc(item.shop_name)}${item.merged_duplicates ? ` · 合并 ${item.merged_duplicates} 条重复` : ''}</div>
+        </td>
+        <td>${platformTag(item.platform)}</td>
+        <td class="num-col"><span class="price-text">${fmtMoney(item.price)}</span>${item.price_vs_median_pct < 0 ? `<span class="price-subnote" style="color:#059669">低于中位 ${Math.abs(item.price_vs_median_pct).toFixed(1)}%</span>` : item.price_vs_median_pct > 0 ? `<span class="price-subnote">高于中位 ${item.price_vs_median_pct.toFixed(1)}%</span>` : ''}</td>
+        <td><strong>${esc(item.sales_text)}</strong><span class="price-subnote">${esc(item.sales_metric)}</span></td>
+        <td class="num-col">${item.shop_rating !== null ? `<span class="rating-value">${item.shop_rating.toFixed(1)}</span>` : '<span class="missing-value">暂无</span>'}</td>
+        <td class="score-cell"><span class="score-number">${Number(item.value_score).toFixed(1)}</span><div class="mini-score-bar"><i style="width:${Math.min(100, item.value_score)}%"></i></div></td>
+        <td style="max-width:190px">${badgesHtml(item.badges, 2)}</td>
+        <td class="action-col"><div class="row-actions"><button type="button" class="link-btn compare-toggle-btn ${selected ? 'active' : ''}" data-toggle-compare="${esc(item.item_key)}">${selected ? '已选' : '对比'}</button>${safeUrl(item.url) ? `<a class="link-btn" href="${esc(safeUrl(item.url))}" target="_blank" rel="noopener noreferrer" title="在新标签打开商品链接">↗</a>` : ''}</div></td>
+      </tr>`;
+    }).join('') : `<tr><td colspan="10"><div class="empty-chart"><strong>没有符合当前筛选条件的商品</strong><span>尝试清空关键词、放宽最高价格或重置平台筛选。</span></div></td></tr>`;
+  }
+
+  function renderTrend() {
+    const trend = state.report.trend || { dates: [], series: [] };
+    const kindBadge = $('#trendKindBadge');
+    kindBadge.textContent = trend.contains_simulated_history ? '演示趋势 · 含模拟历史点位' : '真实运行历史快照';
+    kindBadge.classList.toggle('live', !trend.contains_simulated_history);
+
+    const legendItems = trend.series.map((series) => ({ key: series.platform, label: series.short_name || series.name, color: series.color }));
+    $('#trendLegend').innerHTML = legendItems.map((item) => `<button type="button" class="legend-btn" style="--c:${esc(item.color)}" data-trend-platform="${esc(item.key)}" aria-pressed="${!state.hiddenSeries.has(item.key)}"><i></i>${esc(item.label)}</button>`).join('');
+    $('#trendMedianToggle').checked = state.showMedian;
+    $('#trendNote').textContent = trend.note || '';
+
+    renderTrendChart(trend);
+    renderTrendInsights(trend);
+  }
+
+  function renderTrendChart(trend) {
+    const container = $('#trendChart');
+    const dates = trend.dates || [];
+    const visibleSeries = (trend.series || []).filter((series) => !state.hiddenSeries.has(series.platform));
+    const plotSeries = visibleSeries.map((series) => ({ ...series, dashed: false }));
+    if (state.showMedian && (trend.overall_median || []).some((value) => value !== null)) {
+      plotSeries.push({ platform: '__median__', name: '整体样本中位价', color: '#475569', data: trend.overall_median || [], dashed: true });
+    }
+    const hasValues = dates.length > 0 && plotSeries.some((series) => series.data.some((value) => value !== null));
+    if (!hasValues) {
+      container.innerHTML = '<div class="empty-chart"><strong>当前筛选没有可绘制的价格点</strong><span>打开上方平台图例，或多次运行实时采集以累积历史。</span></div>';
+      $('#trendInsights').innerHTML = '';
+      return;
+    }
+
+    const W = 820, H = 350, L = 62, R = 24, T = 22, B = 54;
+    const plotW = W - L - R, plotH = H - T - B;
+    const allValues = plotSeries.flatMap((series) => series.data.filter((value) => value !== null).map(Number));
+    const rawMin = Math.min(...allValues), rawMax = Math.max(...allValues);
+    const pad = (rawMax - rawMin) * 0.12 || Math.max(rawMax * 0.05, 5);
+    const ticks = niceTicks(Math.max(0, rawMin - pad), rawMax + pad, 5);
+    const minY = ticks[0], maxY = ticks[ticks.length - 1];
+    const x = (index) => dates.length === 1 ? L + plotW / 2 : L + (index / (dates.length - 1)) * plotW;
+    const y = (value) => T + plotH - ((value - minY) / Math.max(1e-9, maxY - minY)) * plotH;
+
+    let svg = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(state.report.keyword)} 价格趋势折线图">`;
+    ticks.forEach((tick) => {
+      const yy = y(tick);
+      svg += `<line x1="${L}" y1="${yy}" x2="${W - R}" y2="${yy}" stroke="#e8eef6"/><text x="${L - 9}" y="${yy + 4}" text-anchor="end" font-size="10" fill="#64748b">¥${tick >= 10000 ? (tick / 10000) + '万' : Number(tick.toFixed(2))}</text>`;
+    });
+
+    const labelIndexes = [];
+    const maxLabels = dates.length <= 8 ? dates.length : 8;
+    for (let i = 0; i < maxLabels; i++) {
+      const index = dates.length === 1 ? 0 : Math.round(i * (dates.length - 1) / (maxLabels - 1));
+      if (!labelIndexes.includes(index)) labelIndexes.push(index);
+    }
+    labelIndexes.forEach((index) => {
+      svg += `<text x="${x(index)}" y="${H - B + 21}" text-anchor="middle" font-size="10.5" fill="#64748b">${esc((trend.date_labels || [])[index] || dates[index].slice(5))}</text>`;
+      svg += `<line x1="${x(index)}" y1="${H - B}" x2="${x(index)}" y2="${H - B + 5}" stroke="#cbd5e1"/>`;
+    });
+    svg += `<text x="${L + plotW / 2}" y="${H - 7}" text-anchor="middle" font-size="10.5" fill="#94a3b8">采集日期（按天汇总当日最新观测）</text>`;
+
+    plotSeries.forEach((series) => {
+      let path = '';
+      let penDown = false;
+      series.data.forEach((value, index) => {
+        if (value === null || value === undefined) {
+          penDown = false;
+          return;
+        }
+        const px = x(index).toFixed(1), py = y(value).toFixed(1);
+        path += `${penDown ? ' L' : ' M'}${px} ${py}`;
+        penDown = true;
+      });
+      svg += `<path d="${path}" fill="none" stroke="${esc(series.color)}" stroke-width="${series.dashed ? 2 : 2.7}" stroke-linecap="round" stroke-linejoin="round" ${series.dashed ? 'stroke-dasharray="7 6"' : ''}/>`;
+      series.data.forEach((value, index) => {
+        if (value === null || value === undefined) return;
+        svg += `<circle cx="${x(index).toFixed(1)}" cy="${y(value).toFixed(1)}" r="${series.dashed ? 2.4 : dates.length <= 20 ? 3.7 : 2.6}" fill="${series.dashed ? '#fff' : esc(series.color)}" stroke="${esc(series.color)}" stroke-width="1.8"><title>${esc(dates[index])} · ${esc(series.name)}：${fmtMoney(value)}</title></circle>`;
+      });
+    });
+
+    svg += `<g id="trendHoverGroup" visibility="hidden"><line id="trendHoverLine" x1="0" y1="${T}" x2="0" y2="${H - B}" stroke="#0f172a" stroke-opacity=".45" stroke-dasharray="3 3"/></g>`;
+    svg += `<rect id="trendHoverHit" x="${L}" y="${T}" width="${plotW}" height="${plotH}" fill="transparent" style="cursor:crosshair"/>`;
+    svg += '</svg>';
+    container.innerHTML = svg;
+
+    const svgNode = $('svg', container);
+    const hit = $('#trendHoverHit', container);
+    const group = $('#trendHoverGroup', container);
+    const line = $('#trendHoverLine', container);
+    hit.addEventListener('pointermove', (event) => {
+      const bounds = svgNode.getBoundingClientRect();
+      const svgX = (event.clientX - bounds.left) * (W / Math.max(1, bounds.width));
+      const ratio = Math.max(0, Math.min(1, (svgX - L) / plotW));
+      const index = dates.length === 1 ? 0 : Math.round(ratio * (dates.length - 1));
+      const xx = x(index);
+      line.setAttribute('x1', xx.toFixed(1));
+      line.setAttribute('x2', xx.toFixed(1));
+      group.setAttribute('visibility', 'visible');
+      const lines = [`<strong>${esc(dates[index])}</strong>`];
+      plotSeries.forEach((series) => {
+        const value = series.data[index];
+        lines.push(`<span style="display:inline-block;width:7px;height:7px;border-radius:50%;background:${esc(series.color)};margin-right:5px"></span>${esc(series.name)}：<b>${value !== null && value !== undefined ? fmtMoney(value) : '无数据'}</b>`);
+      });
+      showTooltip(event, lines.join('<br>'));
+    });
+    hit.addEventListener('pointerleave', () => { hideTooltip(); group.setAttribute('visibility', 'hidden'); });
+  }
+
+  function renderTrendInsights(trend) {
+    const container = $('#trendInsights');
+    const mins = (trend.overall_min || []).map((value, index) => ({ value, index })).filter((entry) => entry.value !== null);
+    const meds = (trend.overall_median || []).map((value, index) => ({ value, index })).filter((entry) => entry.value !== null);
+    if (!mins.length || !meds.length) {
+      container.innerHTML = '';
+      return;
+    }
+    const lowestDay = mins.reduce((best, current) => current.value < best.value ? current : best, mins[0]);
+    const firstMedian = meds[0], lastMedian = meds[meds.length - 1];
+    const change = firstMedian.value ? (lastMedian.value - firstMedian.value) / firstMedian.value * 100 : 0;
+    const currentPlatformBest = (state.report.items || [])[0];
+    container.innerHTML = `
+      <div class="insight-tile"><span>区间全网最低价</span><strong style="color:#059669">${fmtMoney(lowestDay.value)}</strong><small>${esc((trend.dates || [])[lowestDay.index] || '')}</small></div>
+      <div class="insight-tile"><span>中位价区间变化</span><strong style="color:${change <= 0 ? '#059669' : '#d97706'}">${change > 0 ? '+' : ''}${change.toFixed(1)}%</strong><small>${esc(firstMedian.value ? fmtMoney(firstMedian.value) : '')} → ${esc(fmtMoney(lastMedian.value))}</small></div>
+      <div class="insight-tile"><span>当前截面最低</span><strong>${currentPlatformBest ? fmtMoney(currentPlatformBest.price) : '—'}</strong><small>${currentPlatformBest ? esc((PLATFORM_META[currentPlatformBest.platform] || {}).label) : '暂无商品'}</small></div>
+    `;
+  }
+
+  function renderDiagnostics() {
+    const report = state.report;
+    $('#diagnosticGrid').innerHTML = (report.platforms || []).map((platform) => {
+      const meta = PLATFORM_META[platform.platform] || { color: '#64748b', label: platform.platform, short: '店' };
+      const link = safeUrl(platform.source_url);
+      return `<article class="card diagnostic-card ${esc(platform.status)}">
+        <div class="diag-head"><div class="diag-platform"><span class="platform-mini-logo" style="background:${esc(meta.color)}">${esc(meta.short)}</span><span>${esc(platform.label || meta.label)}</span></div><span class="status-pill ${esc(platform.status)}">${esc(STATUS_LABELS[platform.status] || platform.status)}</span></div>
+        <div class="diag-stats">
+          <div><span>原始候选</span><strong>${platform.count || 0}</strong></div>
+          <div><span>清洗后</span><strong>${platform.clean_count || 0}</strong></div>
+          <div><span>耗时</span><strong>${Number(platform.elapsed_ms || 0).toLocaleString()} ms</strong></div>
+          <div><span>请求数</span><strong>${platform.request_count || 0}</strong></div>
+        </div>
+        <div class="diag-message">${esc(platform.message || '无附加消息')}</div>
+        <div class="diag-foot"><span>${platform.request_count ? '外部 HTTP 请求' : '本地样本生成'}</span>${link ? `<a class="text-link" href="${esc(link)}" target="_blank" rel="noopener noreferrer">查看入口 URL ↗</a>` : '<span>—</span>'}</div>
+      </article>`;
+    }).join('');
+
+    const removed = report.stats.removed_examples || [];
+    $('#removedExamples').innerHTML = removed.length ? removed.map((row) => `<div class="removed-row"><div><strong>${esc(truncate(row.title, 34))}</strong><small>${esc(row.reason)} · 第 ${esc(row.source_page)} 页</small></div><span class="removed-price">${esc(row.raw_price)}</span></div>`).join('') : '<div class="empty-chart" style="min-height:130px"><strong>本次没有整条剔除记录</strong><span>字段级缺失说明见商品行的 ⓘ 标记。</span></div>';
+    const extraNotes = (report.score_model && report.score_model.description) ? [`性价比模型：${report.score_model.description}`] : [];
+    $('#methodNotes').innerHTML = [...(report.method_notes || []), ...extraNotes].map((note) => `<li>${esc(note)}</li>`).join('');
+  }
+
+  function downloadBlob(content, filename, mimeType) {
+    const blob = new Blob([content], { type: mimeType });
+    const url = URL.createObjectURL(blob);
+    const anchor = document.createElement('a');
+    anchor.href = url;
+    anchor.download = filename;
+    document.body.appendChild(anchor);
+    anchor.click();
+    anchor.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+
+  function downloadReport(kind) {
+    const report = state.report;
+    const stem = `PriceLens_${String(report.keyword || 'report').replace(/[\\/:*?"<>|\s]+/g, '_').slice(0, 28)}_${report.run_id}`;
+    if (kind === 'json') {
+      const payload = { ...report };
+      delete payload.raw_items;
+      downloadBlob(JSON.stringify(payload, null, 2), `${stem}.json`, 'application/json;charset=utf-8');
+      toast('已导出清洗后 JSON（原始记录保留在当前报告内存中）。', 'success');
+      return;
+    }
+    const headers = ['序号', '平台', '商品名称', '价格(元)', '销量/评价数值', '销量口径', '店铺评分', '店铺名称', '性价比得分', '标签', '商品链接', '来源模式'];
+    const cell = (value) => `"${String(value ?? '').replace(/"/g, '""')}"`;
+    const rows = (report.items || []).map((item, index) => [
+      index + 1, (PLATFORM_META[item.platform] || {}).label || item.platform, item.title, item.price.toFixed(2),
+      item.sales ?? '', item.sales_metric, item.shop_rating ?? '', item.shop_name, item.value_score,
+      (item.badges || []).join(' / '), item.url, report.mode,
+    ].map(cell).join(','));
+    downloadBlob('\ufeff' + headers.map(cell).join(',') + '\r\n' + rows.join('\r\n'), `${stem}.csv`, 'text/csv;charset=utf-8');
+    toast(`已导出 ${report.items.length} 条清洗排序结果 CSV。`, 'success');
+  }
+
+  function showRunErrorBanner(message) {
+    const existing = $('#lastRunError');
+    if (existing) existing.remove();
+    const node = document.createElement('div');
+    node.id = 'lastRunError';
+    node.className = 'source-banner warn';
+    node.style.marginTop = '10px';
+    node.innerHTML = `<span>▲</span><div><strong>本次运行请求未完成，下方仍保留上一次报告：</strong>${esc(message)}</div>`;
+    $('#sourceBanner').before(node);
+  }
+
+  async function submitCollect(event) {
+    event.preventDefault();
+    if (state.running) return;
+    const keyword = $('#keywordInput').value.trim();
+    const platforms = $$('input[name="platforms"]:checked').map((input) => input.value);
+    const mode = $('input[name="mode"]:checked').value;
+    const transport = $('#transportSelect').value;
+    if (!keyword) {
+      toast('请输入商品关键词。', 'warn');
+      $('#keywordInput').focus();
+      return;
+    }
+    if (!platforms.length) {
+      toast('请至少选择一个采集平台。', 'warn');
+      return;
+    }
+    if (window.__STANDALONE_EXPORT__) {
+      toast('当前打开的是离线导出报告，可直接浏览全部图表；输入关键词现场运行请执行 python3 price_tool.py serve --port 8000 后访问本地服务地址。', 'warn', 8500);
+      $('#lastRunError') && $('#lastRunError').remove();
+      showRunErrorBanner('当前文件由 CLI 静态导出，不连接本地后端。启动 python3 price_tool.py serve --port 8000 后，在 http://127.0.0.1:8000 输入关键词即可现场运行。');
+      return;
+    }
+
+    const pages = Number($('#pagesSelect').value);
+    const limit = Number($('#limitSelect').value);
+    const timeout = Number($('#timeoutSelect').value);
+    const enrich = $('#enrichCheckbox').checked;
+    const payload = { keyword, platforms, mode, transport, pages, limit, timeout, enrich };
+
+    state.running = true;
+    $('#runBtn').disabled = true;
+    $('#runBtnText').textContent = '正在现场运行…';
+    $('#runProgress').hidden = false;
+    $('#lastRunError') && $('#lastRunError').remove();
+    hideTooltip();
+
+    const started = performance.now();
+    let phase = 0;
+    const timer = window.setInterval(() => {
+      const elapsed = (performance.now() - started) / 1000;
+      $('#progressTimer').textContent = elapsed.toFixed(1) + 's';
+      phase += 1;
+      let text;
+      if (mode === 'demo') {
+        text = phase < 6 ? '正在生成确定性样本并执行字段标准化…' : '正在计算去重结果、性价比得分与趋势快照…';
+      } else if (transport === 'browser') {
+        text = phase < 30 ? '正在启动浏览器会话、渲染搜索页并捕获接口 JSON…' : '平台仍在加载或等待登录态，受请求超时保护约束…';
+      } else {
+        text = phase < 30 ? '正在并发请求所选平台，执行限速、重试与页面解析…' : '部分平台响应较慢或正在退避重试，请稍候…';
+      }
+      $('#progressStage').textContent = text;
+    }, 120);
+
+    const controller = new AbortController();
+    const maxWaitMs = mode === 'demo' ? 25000 : Math.max(90000, timeout * pages * 3500 + 30000);
+    const abortTimer = window.setTimeout(() => controller.abort(), maxWaitMs);
+
+    try {
+      const response = await fetch('/api/collect', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+        signal: controller.signal,
+      });
+      let data;
+      try {
+        data = await response.json();
+      } catch (_) {
+        throw new Error(`服务返回非 JSON 响应（HTTP ${response.status}）`);
+      }
+      if (!response.ok) throw new Error(data.message || `HTTP ${response.status}`);
+
+      state.report = data;
+      state.selected = new Set((data.default_compare_keys || []).slice(0, 4));
+      state.hiddenSeries.clear();
+      resetFilterControls();
+      const hasDuplicate = (data.items || []).some((item) => item.merged_duplicates > 0);
+      state.jsonScenario = hasDuplicate ? 'duplicate' : 'normal';
+      renderAll();
+
+      if (mode === 'demo') {
+        toast(`演示运行完成：原始 ${data.stats.raw_count} 条 → 有效 ${data.stats.final_count} 条，已按价格升序。`, 'success');
+      } else if (!data.items.length) {
+        toast('实时采集未取得有效商品，已展示逐平台诊断；没有混入演示数据。', 'warn', 6500);
+      } else {
+        toast(`实时采集完成：获得 ${data.items.length} 条有效报价（状态：${data.status === 'partial' ? '部分成功' : '成功'}）。`, data.status === 'partial' ? 'warn' : 'success', 6000);
+      }
+      $('#overview').scrollIntoView({ behavior: 'smooth', block: 'start' });
+    } catch (error) {
+      const message = error && error.name === 'AbortError' ? `前端等待超过 ${Math.round(maxWaitMs / 1000)} 秒已中止，请缩小页数/上限或检查网络。` : (error.message || String(error));
+      showRunErrorBanner(message);
+      toast('运行失败：' + message, 'error', 7000);
+    } finally {
+      window.clearInterval(timer);
+      window.clearTimeout(abortTimer);
+      state.running = false;
+      $('#runBtn').disabled = false;
+      $('#runBtnText').textContent = '运行采集对比';
+      $('#runProgress').hidden = true;
+    }
+  }
+
+  function bindEvents() {
+    $('#collectForm').addEventListener('submit', submitCollect);
+    $('#clearKeywordBtn').addEventListener('click', () => { $('#keywordInput').value = ''; $('#keywordInput').focus(); });
+    $('#downloadJsonBtn').addEventListener('click', () => downloadReport('json'));
+    $('#downloadCsvBtn').addEventListener('click', () => downloadReport('csv'));
+    $('#resetSampleBtn').addEventListener('click', () => {
+      state.report = clone(initialTemplate);
+      state.selected = new Set((initialTemplate.default_compare_keys || []).slice(0, 4));
+      state.hiddenSeries.clear();
+      state.exampleView = 'paired';
+      state.jsonScenario = 'duplicate';
+      resetFilterControls();
+      $('#keywordInput').value = initialTemplate.keyword || '无线降噪耳机';
+      $('input[name="mode"][value="demo"]').checked = true;
+      $$('input[name="platforms"]').forEach((input) => { input.checked = true; });
+      $('#lastRunError') && $('#lastRunError').remove();
+      renderAll();
+      toast('已恢复首屏初始示例及对应清洗结果。', 'success');
+    });
+
+    $$('input[name="mode"]').forEach((input) => input.addEventListener('change', () => {
+      $('#liveHelpBanner').hidden = input.value !== 'live';
+      if (input.value === 'live' && $('#transportSelect').value === 'browser' && !window.__STANDALONE_EXPORT__) {
+        toast('已选择 Playwright 浏览器通道；若未安装依赖，平台状态会明确提示安装命令。', 'info');
+      }
+    }));
+    $('#transportSelect').addEventListener('change', () => {
+      const mode = $('input[name="mode"]:checked').value;
+      if (mode === 'live') $('#liveHelpBanner').hidden = false;
+    });
+
+    $$('#exampleViewTabs button').forEach((button) => button.addEventListener('click', () => {
+      state.exampleView = button.dataset.exampleView;
+      renderExample();
+    }));
+    $('#jsonScenarioSelect').addEventListener('change', (event) => {
+      state.jsonScenario = event.target.value;
+      renderExample();
+    });
+
+    $('#presetPlatformMinBtn').addEventListener('click', () => {
+      const keys = [];
+      ['jd', 'taobao', 'pdd'].forEach((platform) => {
+        const first = (state.report.items || []).find((item) => item.platform === platform);
+        if (first) keys.push(first.item_key);
+      });
+      state.selected = new Set(keys.slice(0, 4));
+      renderRecommendations();
+      renderCompare();
+      renderItemsTable();
+    });
+    $('#presetTopScoreBtn').addEventListener('click', () => {
+      state.selected = new Set((state.report.recommendations || []).slice(0, 4).map((item) => item.item_key));
+      renderRecommendations();
+      renderCompare();
+      renderItemsTable();
+    });
+    $('#clearCompareBtn').addEventListener('click', () => {
+      state.selected.clear();
+      renderRecommendations();
+      renderCompare();
+      renderItemsTable();
+    });
+
+    document.addEventListener('click', (event) => {
+      const toggleButton = event.target.closest('[data-toggle-compare]');
+      if (toggleButton) {
+        toggleCompare(toggleButton.dataset.toggleCompare);
+        renderRecommendations();
+        return;
+      }
+      const removeButton = event.target.closest('[data-remove-compare]');
+      if (removeButton) {
+        toggleCompare(removeButton.dataset.removeCompare);
+        renderRecommendations();
+      }
+    });
+
+    document.addEventListener('change', (event) => {
+      const checkbox = event.target.closest('[data-compare-check]');
+      if (!checkbox) return;
+      const before = new Set(state.selected);
+      toggleCompare(checkbox.dataset.compareCheck);
+      if (before.size === state.selected.size && !before.has(checkbox.dataset.compareCheck)) {
+        checkbox.checked = false;
+      }
+      renderRecommendations();
+    });
+
+    $('#filterQuery').addEventListener('input', (event) => { state.filters.query = event.target.value; renderItemsTable(); });
+    $('#filterPlatform').addEventListener('change', (event) => { state.filters.platform = event.target.value; renderItemsTable(); });
+    $('#filterBadge').addEventListener('change', (event) => { state.filters.badge = event.target.value; renderItemsTable(); });
+    $('#filterMaxPrice').addEventListener('input', (event) => { state.filters.maxPrice = event.target.value; renderItemsTable(); });
+    $('#filterSort').addEventListener('change', (event) => { state.filters.sort = event.target.value; renderItemsTable(); });
+    $('#resetFiltersBtn').addEventListener('click', () => { resetFilterControls(); renderItemsTable(); });
+
+    $('#trendLegend').addEventListener('click', (event) => {
+      const button = event.target.closest('[data-trend-platform]');
+      if (!button) return;
+      const key = button.dataset.trendPlatform;
+      if (state.hiddenSeries.has(key)) state.hiddenSeries.delete(key);
+      else state.hiddenSeries.add(key);
+      renderTrend();
+    });
+    $('#trendMedianToggle').addEventListener('change', (event) => { state.showMedian = event.target.checked; renderTrendChart(state.report.trend || {}); });
+
+    $$('.arch-tabs button').forEach((button) => button.addEventListener('click', () => {
+      const key = button.dataset.archTab;
+      $$('.arch-tabs button').forEach((tab) => {
+        const active = tab === button;
+        tab.classList.toggle('active', active);
+        tab.setAttribute('aria-selected', active ? 'true' : 'false');
+      });
+      $$('[data-arch-panel]').forEach((panel) => { panel.hidden = panel.dataset.archPanel !== key; });
+    }));
+
+    $$('[data-copy]').forEach((button) => button.addEventListener('click', async () => {
+      const text = button.dataset.copy;
+      try {
+        await navigator.clipboard.writeText(text);
+        toast('命令已复制到剪贴板。', 'success');
+      } catch (_) {
+        toast('命令：' + text, 'info', 6000);
+      }
+    }));
+
+    if (!window.__STANDALONE_EXPORT__) {
+      fetch('/api/health', { cache: 'no-store' }).then((response) => response.ok ? response.json() : Promise.reject()).then((data) => {
+        $('#serverState span').textContent = data.playwright_installed ? 'API 在线 · Playwright 已安装' : 'API 在线 · HTTP 通道就绪';
+        $('#serverState').title = data.playwright_installed ? 'Playwright Python 包已安装；浏览器二进制仍需通过 playwright install chromium 安装' : '实时浏览器通道需安装 Playwright；演示模式无需安装';
+      }).catch(() => {
+        $('#serverState span').textContent = '本地 API 连接断开';
+      });
+    } else {
+      $('#serverState span').textContent = '静态导出 · 离线查看';
+    }
+  }
+
+  bindEvents();
+  renderAll();
+})();
+
+</script>
+</body>
+</html>

@@ -1,1 +1,8 @@
 /bin/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.runtime/
+output/
+*.egg-info/
+

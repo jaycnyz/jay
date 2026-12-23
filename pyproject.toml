@@ -1,0 +1,32 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "pricelens-scout"
+version = "1.0.0"
+description = "电商商品价格自动化采集、清洗去重、性价比分析与趋势对比 CLI / Web 工具"
+readme = "ARCHITECTURE.md"
+requires-python = ">=3.10"
+dependencies = [
+  "requests>=2.28",
+  "beautifulsoup4>=4.11",
+]
+
+[project.optional-dependencies]
+browser = ["playwright>=1.40"]
+dev = ["pytest>=7.4"]
+
+[project.scripts]
+pricelens = "price_scout.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["price_scout*"]
+
+[tool.setuptools.package-data]
+price_scout = ["web/static/*.html", "web/static/*.css", "web/static/*.js"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+addopts = "-q"
