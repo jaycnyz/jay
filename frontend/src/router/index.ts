@@ -109,6 +109,30 @@ const routes: RouteRecordRaw[] = [
         name: 'M2Handovers',
         component: () => import('@/views/m2/handover/index.vue'),
         meta: { title: '交接班记录', permission: 'm2:handover:list' }
+      },
+      {
+        path: 'm3/recipes',
+        name: 'M3Recipes',
+        component: () => import('@/views/m3/recipe/index.vue'),
+        meta: { title: '配方库', permission: 'm3:recipe:list' }
+      },
+      {
+        path: 'm3/trials',
+        name: 'M3Trials',
+        component: () => import('@/views/m3/trial/index.vue'),
+        meta: { title: '试配记录', permission: 'm3:trial:list' }
+      },
+      {
+        path: 'm3/conversion',
+        name: 'M3Conversion',
+        component: () => import('@/views/m3/conversion/index.vue'),
+        meta: { title: '换算与算料', permission: 'm3:conversion:list' }
+      },
+      {
+        path: 'm3/prices',
+        name: 'M3Prices',
+        component: () => import('@/views/m3/price/index.vue'),
+        meta: { title: '材料单价', permission: 'm3:price:list' }
       }
     ]
   },
