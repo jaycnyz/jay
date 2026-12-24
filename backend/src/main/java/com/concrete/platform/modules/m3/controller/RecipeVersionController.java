@@ -3,11 +3,13 @@ package com.concrete.platform.modules.m3.controller;
 import com.concrete.platform.common.ApiResponse;
 import com.concrete.platform.framework.audit.Audit;
 import com.concrete.platform.modules.m3.dto.RecipeDtos.RecipeDetailVo;
+import com.concrete.platform.modules.m3.dto.RecipeDtos.RecipeVersionOption;
 import com.concrete.platform.modules.m3.dto.RecipeDtos.RecipeVersionUpdateRequest;
 import com.concrete.platform.modules.m3.dto.RecipeDtos.ReviewRequest;
 import com.concrete.platform.modules.m3.service.RecipeService;
 import jakarta.validation.Valid;
 import org.springframework.security.access.prepost.PreAuthorize;
+import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.PutMapping;
@@ -23,6 +25,11 @@ public class RecipeVersionController {
 
     public RecipeVersionController(RecipeService recipeService) {
         this.recipeService = recipeService;
+    }
+
+    @GetMapping("/options")
+    public ApiResponse<java.util.List<RecipeVersionOption>> options() {
+        return ApiResponse.ok(recipeService.versionOptions());
     }
 
     @PutMapping("/{id}")

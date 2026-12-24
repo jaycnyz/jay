@@ -133,6 +133,42 @@ const routes: RouteRecordRaw[] = [
         name: 'M3Prices',
         component: () => import('@/views/m3/price/index.vue'),
         meta: { title: '材料单价', permission: 'm3:price:list' }
+      },
+      {
+        path: 'm4/materials',
+        name: 'M4Materials',
+        component: () => import('@/views/m4/material/index.vue'),
+        meta: { title: '供应商与材料', permission: 'm4:material:list' }
+      },
+      {
+        path: 'm4/purchases',
+        name: 'M4Purchases',
+        component: () => import('@/views/m4/purchase/index.vue'),
+        meta: { title: '采购与到货', permission: 'm4:purchase:list' }
+      },
+      {
+        path: 'm4/weigh',
+        name: 'M4Weigh',
+        component: () => import('@/views/m4/weigh/index.vue'),
+        meta: { title: '过磅与入库', permission: 'm4:weigh:list' }
+      },
+      {
+        path: 'm4/inventory',
+        name: 'M4Inventory',
+        component: () => import('@/views/m4/inventory/index.vue'),
+        meta: { title: '库存台账', permission: 'm4:inventory:list' }
+      },
+      {
+        path: 'm4/stocktakes',
+        name: 'M4Stocktakes',
+        component: () => import('@/views/m4/stocktake/index.vue'),
+        meta: { title: '盘点', permission: 'm4:stocktake:list' }
+      },
+      {
+        path: 'm4/returns',
+        name: 'M4Returns',
+        component: () => import('@/views/m4/return/index.vue'),
+        meta: { title: '退货', permission: 'm4:return:list' }
       }
     ]
   },

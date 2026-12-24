@@ -10,6 +10,7 @@ import com.concrete.platform.modules.m3.dto.RecipeDtos.RecipeItemVo;
 import com.concrete.platform.modules.m3.dto.RecipeDtos.RecipeOption;
 import com.concrete.platform.modules.m3.dto.RecipeDtos.RecipeUpdateRequest;
 import com.concrete.platform.modules.m3.dto.RecipeDtos.RecipeVersionCreateRequest;
+import com.concrete.platform.modules.m3.dto.RecipeDtos.RecipeVersionOption;
 import com.concrete.platform.modules.m3.dto.RecipeDtos.RecipeVersionUpdateRequest;
 import com.concrete.platform.modules.m3.dto.RecipeDtos.RecipeVersionVo;
 import com.concrete.platform.modules.m3.dto.RecipeDtos.RecipeVo;
@@ -136,6 +137,25 @@ public class RecipeService {
                 .filter(r -> scopeService.canAccess(current, r.getSiteId()))
                 .map(r -> new RecipeOption(r.getId(), r.getCode(), r.getName(), r.getStrengthGrade(),
                         r.getSlump(), r.getImpermeabilityGrade()))
+                .toList();
+    }
+
+    public List<RecipeVersionOption> versionOptions() {
+        LoginUser current = scopeService.current();
+        long tenantId = scopeService.tenantId();
+        Map<Long, MixRecipe> recipeMap = new HashMap<>();
+        recipeRepository.findByTenantIdOrderByIdAsc(tenantId)
+                .forEach(r -> recipeMap.put(r.getId(), r));
+        return versionRepository.findByTenantIdOrderByRecipeIdAscVersionNoDesc(tenantId).stream()
+                .filter(v -> {
+                    MixRecipe recipe = recipeMap.get(v.getRecipeId());
+                    return recipe != null && scopeService.canAccess(current, recipe.getSiteId());
+                })
+                .map(v -> {
+                    MixRecipe recipe = recipeMap.get(v.getRecipeId());
+                    return new RecipeVersionOption(recipe.getId(), recipe.getCode(), recipe.getName(),
+                            v.getId(), v.getVersionNo(), v.getStatus(), recipe.getStrengthGrade());
+                })
                 .toList();
     }
 

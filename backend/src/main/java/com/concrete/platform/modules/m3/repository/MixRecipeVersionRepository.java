@@ -15,6 +15,8 @@ public interface MixRecipeVersionRepository extends JpaRepository<MixRecipeVersi
 
     List<MixRecipeVersion> findByRecipeIdInOrderByRecipeIdAscVersionNoDesc(Collection<Long> recipeIds);
 
+    List<MixRecipeVersion> findByTenantIdOrderByRecipeIdAscVersionNoDesc(Long tenantId);
+
     Optional<MixRecipeVersion> findFirstByRecipeIdOrderByVersionNoDesc(Long recipeId);
 
     Optional<MixRecipeVersion> findFirstByRecipeIdAndStatusOrderByVersionNoDesc(Long recipeId, String status);

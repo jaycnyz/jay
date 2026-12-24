@@ -58,6 +58,9 @@ public class ProductionTask extends BaseEntity {
     @Column(name = "recipe_version_placeholder")
     private String recipeVersionPlaceholder;
 
+    @Column(name = "recipe_version_id")
+    private Long recipeVersionId;
+
     @Column(nullable = false)
     private String status = "DRAFT";
 
@@ -181,6 +184,14 @@ public class ProductionTask extends BaseEntity {
 
     public void setRecipeVersionPlaceholder(String recipeVersionPlaceholder) {
         this.recipeVersionPlaceholder = recipeVersionPlaceholder;
+    }
+
+    public Long getRecipeVersionId() {
+        return recipeVersionId;
+    }
+
+    public void setRecipeVersionId(Long recipeVersionId) {
+        this.recipeVersionId = recipeVersionId;
     }
 
     public String getStatus() {

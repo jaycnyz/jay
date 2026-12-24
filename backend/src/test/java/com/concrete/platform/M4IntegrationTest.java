@@ -1,0 +1,821 @@
+package com.concrete.platform;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import org.junit.jupiter.api.Test;
+import org.springframework.http.MediaType;
+import org.springframework.test.web.servlet.MvcResult;
+
+import java.math.BigDecimal;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+
+class M4IntegrationTest extends AbstractIntegrationTest {
+
+    private static final long SITE_ONE_ID = 2L;
+
+    @Test
+    void supplierMaterialPurchaseAppointmentWeighInboundFlow() throws Exception {
+        String adminToken = loginAsAdmin();
+        String suffix = uniqueSuffix();
+        long supplierId = createSupplier(adminToken, "SUP-" + suffix, "水泥供应商", null);
+        long materialId = createMaterial(adminToken, "水泥-" + suffix, "CEMENT", "吨", 50, null);
+        long itemId = createInspectionItem(adminToken, "细度-" + suffix, "CEMENT", "%");
+
+        mockMvc.perform(get("/api/m4/suppliers").param("keyword", "SUP-" + suffix)
+                        .header("Authorization", bearer(adminToken)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.total").value(1));
+        mockMvc.perform(get("/api/m4/materials").param("keyword", "水泥-" + suffix)
+                        .header("Authorization", bearer(adminToken)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.total").value(1))
+                .andExpect(jsonPath("$.data.list[0].unit").value("吨"))
+                .andExpect(jsonPath("$.data.list[0].safetyStock").value(50.0));
+        mockMvc.perform(get("/api/m4/suppliers/options").header("Authorization", bearer(adminToken)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data[?(@.id == " + supplierId + ")]").isNotEmpty());
+        mockMvc.perform(get("/api/m4/materials/options").header("Authorization", bearer(adminToken)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data[?(@.id == " + materialId + ")]").isNotEmpty());
+
+        // 采购下单：草稿→编辑价格→确认下单
+        MvcResult poResult = mockMvc.perform(post("/api/m4/purchase-orders")
+                        .header("Authorization", bearer(adminToken))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json(Map.of(
+                                "supplierId", supplierId,
+                                "materialId", materialId,
+                                "quantity", 100,
+                                "unitPrice", 420,
+                                "orderDate", "2026-12-24",
+                                "expectedDate", "2026-12-26"
+                        ))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.status").value("DRAFT"))
+                .andExpect(jsonPath("$.data.orderNo").isNotEmpty())
+                .andReturn();
+        long poId = readBody(poResult).path("data").path("id").asLong();
+        String poNo = readBody(poResult).path("data").path("orderNo").asText();
+        mockMvc.perform(put("/api/m4/purchase-orders/" + poId)
+                        .header("Authorization", bearer(adminToken))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json(Map.of(
+                                "supplierId", supplierId,
+                                "materialId", materialId,
+                                "quantity", 100,
+                                "unitPrice", 430,
+                                "orderDate", "2026-12-24",
+                                "expectedDate", "2026-12-26",
+                                "remark", "价格调整"
+                        ))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.unitPrice").value(430.0));
+        mockMvc.perform(post("/api/m4/purchase-orders/" + poId + "/confirm")
+                        .header("Authorization", bearer(adminToken)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.status").value("CONFIRMED"));
+
+        // 到货预约
+        MvcResult appointmentResult = mockMvc.perform(post("/api/m4/arrival-appointments")
+                        .header("Authorization", bearer(adminToken))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json(Map.of(
+                                "purchaseOrderId", poId,
+                                "appointmentTime", "2026-12-25T02:00:00Z",
+                                "vehicleNo", "京A12345",
+                                "driverName", "张师傅",
+                                "driverPhone", "13800001111"
+                        ))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.status").value("PLANNED"))
+                .andReturn();
+        long appointmentId = readBody(appointmentResult).path("data").path("id").asLong();
+
+        // 地磅适配扩展点：MANUAL 可用，DATABASE/API/FILE 预留且提示 Q-06
+        mockMvc.perform(get("/api/m4/weighbills/adapters").header("Authorization", bearer(adminToken)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data[0].source").value("MANUAL"))
+                .andExpect(jsonPath("$.data[0].supported").value(true))
+                .andExpect(jsonPath("$.data[1].source").value("DATABASE"))
+                .andExpect(jsonPath("$.data[1].supported").value(false));
+        mockMvc.perform(post("/api/m4/weighbills/read").param("source", "DATABASE")
+                        .header("Authorization", bearer(adminToken))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json(Map.of("deviceCode", "WB-1"))))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.message").value(org.hamcrest.Matchers.containsString("Q-06")));
+
+        // 净重必须等于毛重减皮重
+        mockMvc.perform(post("/api/m4/weighbills")
+                        .header("Authorization", bearer(adminToken))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json(weighPayload(materialId, supplierId, poId, appointmentId,
+                                "京A12345", 50, 10, 39, "2026-12-25T02:10:00Z", "http://photo/1.jpg"))))
+                .andExpect(status().isBadRequest());
+
+        // 手工过磅
+        MvcResult weighResult = mockMvc.perform(post("/api/m4/weighbills")
+                        .header("Authorization", bearer(adminToken))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json(weighPayload(materialId, supplierId, poId, appointmentId,
+                                "京A12345", 50, 10, 40, "2026-12-25T02:10:00Z", "http://photo/1.jpg"))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.status").value("WEIGHED"))
+                .andExpect(jsonPath("$.data.source").value("MANUAL"))
+                .andExpect(jsonPath("$.data.netWeight").value(40.0))
+                .andExpect(jsonPath("$.data.photoUrl").value("http://photo/1.jpg"))
+                .andReturn();
+        long weighId = readBody(weighResult).path("data").path("id").asLong();
+
+        // 过磅后预约与采购订单推进为已到货
+        mockMvc.perform(get("/api/m4/arrival-appointments").param("purchaseOrderId", String.valueOf(poId))
+                        .header("Authorization", bearer(adminToken)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.list[0].status").value("ARRIVED"));
+        mockMvc.perform(get("/api/m4/purchase-orders").param("keyword", poNo)
+                        .header("Authorization", bearer(adminToken)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.list[0].status").value("ARRIVED"));
+
+        // 进厂检验 PASS，生成批次并绑定结论
+        MvcResult inspectionResult = mockMvc.perform(post("/api/m4/inspections")
+                        .header("Authorization", bearer(adminToken))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json(Map.of(
+                                "weighRecordId", weighId,
+                                "moistureContent", 0.5,
+                                "conclusion", "PASS",
+                                "remark", "快检合格",
+                                "items", List.of(Map.of("itemId", itemId, "resultValue", "7.8", "qualified", true))
+                        ))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.conclusion").value("PASS"))
+                .andExpect(jsonPath("$.data.items.length()").value(1))
+                .andReturn();
+        long batchId = readBody(inspectionResult).path("data").path("batchId").asLong();
+
+        // 重复检验被拒绝
+        mockMvc.perform(post("/api/m4/inspections")
+                        .header("Authorization", bearer(adminToken))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json(Map.of(
+                                "weighRecordId", weighId,
+                                "conclusion", "PASS",
+                                "items", List.of(Map.of("itemId", itemId, "resultValue", "7.8", "qualified", true))
+                        ))))
+                .andExpect(status().isBadRequest());
+
+        // 入库：批次 IN_STOCK、库存增加、采购订单完成
+        mockMvc.perform(post("/api/m4/batches/" + batchId + "/inbound")
+                        .header("Authorization", bearer(adminToken)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.status").value("IN_STOCK"))
+                .andExpect(jsonPath("$.data.inboundTime").isNotEmpty())
+                .andExpect(jsonPath("$.data.stockQuantity").value(40.0))
+                .andExpect(jsonPath("$.data.inspectionConclusion").value("PASS"));
+
+        mockMvc.perform(get("/api/m4/inventory/summary").param("keyword", "水泥-" + suffix)
+                        .header("Authorization", bearer(adminToken)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data[0].totalQuantity").value(40.0))
+                .andExpect(jsonPath("$.data[0].safetyStock").value(50.0))
+                .andExpect(jsonPath("$.data[0].belowSafety").value(true));
+
+        mockMvc.perform(get("/api/m4/inventory/ledger").param("materialId", String.valueOf(materialId))
+                        .header("Authorization", bearer(adminToken)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.list[0].bizType").value("INBOUND"))
+                .andExpect(jsonPath("$.data.list[0].direction").value("IN"))
+                .andExpect(jsonPath("$.data.list[0].quantity").value(40.0));
+
+        mockMvc.perform(get("/api/m4/purchase-orders").param("keyword", poNo)
+                        .header("Authorization", bearer(adminToken)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.list[0].status").value("COMPLETED"));
+
+        // 审计：采购价格编辑、过磅、检验、入库
+        assertAuditContains(adminToken, "采购管理", "编辑采购订单", "价格调整");
+        assertAuditContains(adminToken, "地磅过磅", "手工过磅", "京A12345");
+        assertAuditContains(adminToken, "进厂检验", "进厂检验", "PASS");
+        assertAuditContains(adminToken, "入库管理", "批次入库", null);
+    }
+
+    @Test
+    void inspectionFailureBlocksInboundAndSupportsReturn() throws Exception {
+        String adminToken = loginAsAdmin();
+        String suffix = uniqueSuffix();
+        long supplierId = createSupplier(adminToken, "SUP-F-" + suffix, "砂供应商", null);
+        long materialId = createMaterial(adminToken, "砂-" + suffix, "SAND", "吨", 10, null);
+        long itemId = createInspectionItem(adminToken, "细砂含泥量-" + suffix, "SAND", "%");
+        long weighId = createWeigh(adminToken, materialId, supplierId, 30, null, null, "京B00001", null);
+        // 检验 PASS 但存在不合格项 → 拒绝
+        mockMvc.perform(post("/api/m4/inspections")
+                        .header("Authorization", bearer(adminToken))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json(Map.of(
+                                "weighRecordId", weighId,
+                                "conclusion", "PASS",
+                                "items", List.of(Map.of("itemId", itemId, "resultValue", "超标", "qualified", false))
+                        ))))
+                .andExpect(status().isBadRequest());
+        // 检验 FAIL → 批次 REJECTED
+        MvcResult failResult = mockMvc.perform(post("/api/m4/inspections")
+                        .header("Authorization", bearer(adminToken))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json(Map.of(
+                                "weighRecordId", weighId,
+                                "conclusion", "FAIL",
+                                "remark", "含泥量超标",
+                                "items", List.of(Map.of("itemId", itemId, "resultValue", "5.2", "qualified", false))
+                        ))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.conclusion").value("FAIL"))
+                .andReturn();
+        long batchId = readBody(failResult).path("data").path("batchId").asLong();
+
+        // 检验不合格阻止入库
+        mockMvc.perform(post("/api/m4/batches/" + batchId + "/inbound")
+                        .header("Authorization", bearer(adminToken)))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.message").value(org.hamcrest.Matchers.containsString("检验不合格")));
+
+        // 不合格批次退货（无需扣库存）
+        mockMvc.perform(post("/api/m4/returns")
+                        .header("Authorization", bearer(adminToken))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json(Map.of("batchId", batchId, "reason", "检验不合格退货"))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.quantity").value(30.0))
+                .andExpect(jsonPath("$.data.batchNo").isNotEmpty());
+
+        mockMvc.perform(get("/api/m4/batches").param("keyword", "").param("size", "100")
+                        .header("Authorization", bearer(adminToken)))
+                .andExpect(status().isOk());
+        // 状态：批次 RETURNED（通过再次入库/退货校验）
+        mockMvc.perform(post("/api/m4/batches/" + batchId + "/inbound")
+                        .header("Authorization", bearer(adminToken)))
+                .andExpect(status().isBadRequest());
+        mockMvc.perform(post("/api/m4/returns")
+                        .header("Authorization", bearer(adminToken))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json(Map.of("batchId", batchId, "reason", "重复退货"))))
+                .andExpect(status().isBadRequest());
+
+        mockMvc.perform(get("/api/m4/inventory/summary").param("keyword", "砂-" + suffix)
+                        .header("Authorization", bearer(adminToken)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data[0].totalQuantity").value(0.0));
+        assertAuditContains(adminToken, "退货管理", "退货", "检验不合格退货");
+    }
+
+    @Test
+    void manualIssueBackflushStocktakeLossReturnAndReconciliation() throws Exception {
+        String adminToken = loginAsAdmin();
+        String suffix = uniqueSuffix();
+        long supplierId = createSupplier(adminToken, "SUP-S-" + suffix, "综合供应商", null);
+        long cementId = createMaterial(adminToken, "水泥-" + suffix, "CEMENT", "吨", 5, null);
+        long sandId = createMaterial(adminToken, "砂-" + suffix, "SAND", "吨", 5, null);
+        long waterId = createMaterial(adminToken, "水-" + suffix, "WATER", "吨", 0, null);
+        long genericItem = createInspectionItem(adminToken, "外观-" + suffix, null, null);
+
+        long cementBatch = createInboundBatch(adminToken, cementId, supplierId, 20, genericItem);
+        long sandBatch = createInboundBatch(adminToken, sandId, supplierId, 30, genericItem);
+        createInboundBatch(adminToken, waterId, supplierId, 10, genericItem);
+
+        // 手工领用水泥 2 吨
+        mockMvc.perform(post("/api/m4/inventory/issues")
+                        .header("Authorization", bearer(adminToken))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json(Map.of("materialId", cementId, "quantity", 2, "remark", "手工领用"))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.issueType").value("MANUAL"))
+                .andExpect(jsonPath("$.data.quantity").value(2.0));
+        assertStock(adminToken, "水泥-" + suffix, 18.0);
+
+        // 准备 M2 任务绑定 M3 配方版本（C30：水泥300/砂750/水160 kg/m³，任务方量 10m³）
+        long recipeVersionId = prepareApprovedRecipe(adminToken, suffix);
+        long lineId = createLine(adminToken, "LINE-M4-" + suffix);
+        long orderId = prepareConfirmedOrder(adminToken, suffix);
+        long taskId = createTask(adminToken, orderId, lineId, recipeVersionId, "2031-07-01");
+        long unboundTaskId = createTask(adminToken, orderId, lineId, null, "2031-07-02");
+
+        // 未绑定配方版本：明确提示不执行
+        mockMvc.perform(post("/api/m4/inventory/backflush")
+                        .header("Authorization", bearer(adminToken))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json(Map.of("taskId", unboundTaskId))))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.message").value(org.hamcrest.Matchers.containsString("未绑定配方版本")));
+
+        // 任务倒冲：水泥 3、砂理论 7.5/实际覆盖 8、水 1.6 吨；记录理论/实际差异
+        MvcResult backflushResult = mockMvc.perform(post("/api/m4/inventory/backflush")
+                        .header("Authorization", bearer(adminToken))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json(Map.of(
+                                "taskId", taskId,
+                                "overrides", List.of(Map.of("materialName", "砂-" + suffix, "actualQuantity", 8)),
+                                "remark", "任务完成倒冲"
+                        ))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.issues.length()").value(3))
+                .andExpect(jsonPath("$.data.recipeVersionNo").value(1))
+                .andReturn();
+        JsonNode issues = readBody(backflushResult).path("data").path("issues");
+        Map<String, JsonNode> issueByMaterial = new HashMap<>();
+        issues.forEach(i -> issueByMaterial.put(i.path("materialName").asText(), i));
+        assertThat(issueByMaterial.get("水泥-" + suffix).path("theoreticalQuantity").asDouble()).isEqualTo(3.0);
+        assertThat(issueByMaterial.get("水泥-" + suffix).path("quantity").asDouble()).isEqualTo(3.0);
+        assertThat(issueByMaterial.get("砂-" + suffix).path("theoreticalQuantity").asDouble()).isEqualTo(7.5);
+        assertThat(issueByMaterial.get("砂-" + suffix).path("quantity").asDouble()).isEqualTo(8.0);
+        assertThat(issueByMaterial.get("砂-" + suffix).path("diffQuantity").asDouble()).isEqualTo(0.5);
+        assertThat(issueByMaterial.get("水-" + suffix).path("quantity").asDouble()).isEqualTo(1.6);
+        assertStock(adminToken, "水泥-" + suffix, 15.0);
+        assertStock(adminToken, "砂-" + suffix, 22.0);
+        assertStock(adminToken, "水-" + suffix, 8.4);
+
+        // 同一任务不可重复倒冲
+        mockMvc.perform(post("/api/m4/inventory/backflush")
+                        .header("Authorization", bearer(adminToken))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json(Map.of("taskId", taskId))))
+                .andExpect(status().isBadRequest());
+
+        // 盘点：盘亏 -0.5 → 再盘盈 +0.5
+        MvcResult lossTake = mockMvc.perform(post("/api/m4/stocktakes")
+                        .header("Authorization", bearer(adminToken))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json(Map.of(
+                                "batchId", sandBatch,
+                                "countedQuantity", 21.5,
+                                "stocktakeDate", "2026-12-23",
+                                "remark", "月末盘点盘亏"
+                        ))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.bookQuantity").value(22.0))
+                .andExpect(jsonPath("$.data.diffQuantity").value(-0.5))
+                .andExpect(jsonPath("$.data.result").value("LOSS"))
+                .andReturn();
+        assertStock(adminToken, "砂-" + suffix, 21.5);
+        mockMvc.perform(post("/api/m4/stocktakes")
+                        .header("Authorization", bearer(adminToken))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json(Map.of(
+                                "batchId", sandBatch,
+                                "countedQuantity", 22.0,
+                                "stocktakeDate", "2026-12-24",
+                                "remark", "复盘盘盈"
+                        ))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.diffQuantity").value(0.5))
+                .andExpect(jsonPath("$.data.result").value("GAIN"));
+        assertStock(adminToken, "砂-" + suffix, 22.0);
+
+        // 损耗登记 0.2 吨
+        mockMvc.perform(post("/api/m4/inventory/loss")
+                        .header("Authorization", bearer(adminToken))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json(Map.of("batchId", sandBatch, "quantity", 0.2, "reason", "受潮损耗"))))
+                .andExpect(status().isOk());
+        assertStock(adminToken, "砂-" + suffix, 21.8);
+
+        // 库存批次退货 1 吨（部分退货，库存扣减）
+        mockMvc.perform(post("/api/m4/returns")
+                        .header("Authorization", bearer(adminToken))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json(Map.of("batchId", sandBatch, "quantity", 1, "reason", "库存退货"))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.quantity").value(1.0));
+        assertStock(adminToken, "砂-" + suffix, 20.8);
+        mockMvc.perform(post("/api/m4/returns")
+                        .header("Authorization", bearer(adminToken))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json(Map.of("batchId", sandBatch, "quantity", 1000, "reason", "超量退货"))))
+                .andExpect(status().isBadRequest());
+
+        // 库存对平：砂流水 IN 合计 - OUT 合计 = 当前批次库存 20.8
+        MvcResult ledger = mockMvc.perform(get("/api/m4/inventory/ledger")
+                        .param("materialId", String.valueOf(sandId))
+                        .param("size", "100")
+                        .header("Authorization", bearer(adminToken)))
+                .andExpect(status().isOk())
+                .andReturn();
+        BigDecimal in = BigDecimal.ZERO;
+        BigDecimal out = BigDecimal.ZERO;
+        for (JsonNode row : readBody(ledger).path("data").path("list")) {
+            if ("IN".equals(row.path("direction").asText())) {
+                in = in.add(row.path("quantity").decimalValue());
+            } else {
+                out = out.add(row.path("quantity").decimalValue());
+            }
+        }
+        assertThat(in.subtract(out)).isEqualByComparingTo("20.8");
+        assertThat(readBody(ledger).toString()).contains("BACKFLUSH").contains("STOCKTAKE_LOSS").contains("LOSS").contains("RETURN");
+
+        // 审计
+        assertAuditContains(adminToken, "库存管理", "生产领用", null);
+        assertAuditContains(adminToken, "库存管理", "任务倒冲", "任务完成倒冲");
+        assertAuditContains(adminToken, "库存管理", "损耗登记", "受潮损耗");
+        assertAuditContains(adminToken, "库存盘点", "盘点", "月末盘点盘亏");
+        assertAuditContains(adminToken, "退货管理", "退货", "库存退货");
+        assertThat(cementBatch).isPositive();
+        assertThat(lossTake).isNotNull();
+    }
+
+    @Test
+    void m4SiteIsolationAndPermissions() throws Exception {
+        String adminToken = loginAsAdmin();
+        String suffix = uniqueSuffix();
+        String password = "M4@123456";
+        MvcResult orgResult = mockMvc.perform(post("/api/system/orgs")
+                        .header("Authorization", bearer(adminToken))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json(Map.of(
+                                "parentId", 1,
+                                "code", "SITE-M4-" + suffix,
+                                "name", "M4 二号站",
+                                "orgType", "SITE",
+                                "status", "ENABLED"
+                        ))))
+                .andExpect(status().isOk())
+                .andReturn();
+        long siteTwoId = readBody(orgResult).path("data").path("id").asLong();
+        long siteTwoSupplier = createSupplier(adminToken, "SUP-S2-" + suffix, "二号站供应商", siteTwoId);
+        long siteTwoMaterial = createMaterial(adminToken, "二号站水泥-" + suffix, "CEMENT", "吨", 10, siteTwoId);
+        createSupplier(adminToken, "SUP-S1-" + suffix, "一号站供应商", SITE_ONE_ID);
+        createMaterial(adminToken, "一号站水泥-" + suffix, "CEMENT", "吨", 10, SITE_ONE_ID);
+
+        long siteRoleId = createRole(adminToken, "M4_SITE_" + suffix, "SITE",
+                List.of(410, 411, 412, 413, 414, 420, 421, 422, 423, 424,
+                        430, 431, 432, 433, 434, 440, 441, 442, 443, 450, 451, 460, 461));
+        createUser(adminToken, "m4site_" + suffix, password, SITE_ONE_ID, SITE_ONE_ID, List.of(siteRoleId));
+        String siteToken = login("m4site_" + suffix, password);
+
+        mockMvc.perform(get("/api/m4/suppliers").param("size", "100").header("Authorization", bearer(siteToken)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.list[?(@.code == 'SUP-S2-" + suffix + "')]").isEmpty());
+        mockMvc.perform(get("/api/m4/materials").param("size", "100").header("Authorization", bearer(siteToken)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.list[?(@.materialName == '二号站水泥-" + suffix + "')]").isEmpty());
+        mockMvc.perform(get("/api/m4/suppliers/options").header("Authorization", bearer(siteToken)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data[?(@.code == 'SUP-S2-" + suffix + "')]").isEmpty());
+        mockMvc.perform(get("/api/m4/materials/options").header("Authorization", bearer(siteToken)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data[?(@.materialName == '二号站水泥-" + suffix + "')]").isEmpty());
+        mockMvc.perform(get("/api/m4/inventory/summary").header("Authorization", bearer(siteToken)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data[?(@.materialName == '二号站水泥-" + suffix + "')]").isEmpty());
+
+        // 越权创建 / 过磅其他站点材料被拒绝
+        mockMvc.perform(post("/api/m4/suppliers")
+                        .header("Authorization", bearer(siteToken))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json(supplierPayload("SUP-X-" + suffix, "越权供应商", siteTwoId))))
+                .andExpect(status().isForbidden());
+        mockMvc.perform(post("/api/m4/materials")
+                        .header("Authorization", bearer(siteToken))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json(materialPayload("越权材料-" + suffix, "CEMENT", "吨", 10, siteTwoId))))
+                .andExpect(status().isForbidden());
+        mockMvc.perform(post("/api/m4/weighbills")
+                        .header("Authorization", bearer(siteToken))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json(weighPayload(siteTwoMaterial, siteTwoSupplier, null, null,
+                                "京X00001", 30, 10, 20, "2026-12-24T02:00:00Z", null))))
+                .andExpect(status().isForbidden());
+
+        // 本站创建自动归属本站
+        MvcResult ownMaterial = mockMvc.perform(post("/api/m4/materials")
+                        .header("Authorization", bearer(siteToken))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json(materialPayload("本站材料-" + suffix, "SAND", "吨", 5, null))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.siteId").value(SITE_ONE_ID))
+                .andReturn();
+        assertThat(readBody(ownMaterial).path("data").path("id").asLong()).isPositive();
+
+        // 无 M4 权限访问被拒绝
+        createUser(adminToken, "m4none_" + suffix, password, SITE_ONE_ID, SITE_ONE_ID, List.of());
+        String noPermToken = login("m4none_" + suffix, password);
+        mockMvc.perform(get("/api/m4/materials").header("Authorization", bearer(noPermToken)))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code").value(40300));
+    }
+
+    // ---------- helpers ----------
+
+    private Map<String, Object> supplierPayload(String code, String name, Long siteId) {
+        Map<String, Object> payload = new HashMap<>();
+        if (siteId != null) {
+            payload.put("siteId", siteId);
+        }
+        payload.put("code", code);
+        payload.put("name", name);
+        payload.put("contactName", "联系人");
+        payload.put("contactPhone", "13800000000");
+        payload.put("status", "ENABLED");
+        return payload;
+    }
+
+    private Map<String, Object> materialPayload(String name, String type, String unit, double safetyStock, Long siteId) {
+        Map<String, Object> payload = new HashMap<>();
+        if (siteId != null) {
+            payload.put("siteId", siteId);
+        }
+        payload.put("materialName", name);
+        payload.put("materialType", type);
+        payload.put("unit", unit);
+        payload.put("safetyStock", safetyStock);
+        payload.put("status", "ENABLED");
+        return payload;
+    }
+
+    private Map<String, Object> weighPayload(long materialId, long supplierId, Long poId, Long appointmentId,
+                                             String vehicleNo, double gross, double tare, double net,
+                                             String weighedAt, String photoUrl) {
+        Map<String, Object> payload = new HashMap<>();
+        payload.put("vehicleNo", vehicleNo);
+        payload.put("materialId", materialId);
+        payload.put("supplierId", supplierId);
+        if (poId != null) payload.put("purchaseOrderId", poId);
+        if (appointmentId != null) payload.put("appointmentId", appointmentId);
+        payload.put("grossWeight", gross);
+        payload.put("tareWeight", tare);
+        payload.put("netWeight", net);
+        payload.put("weighedAt", weighedAt);
+        if (photoUrl != null) payload.put("photoUrl", photoUrl);
+        return payload;
+    }
+
+    private long createSupplier(String token, String code, String name, Long siteId) throws Exception {
+        MvcResult result = mockMvc.perform(post("/api/m4/suppliers")
+                        .header("Authorization", bearer(token))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json(supplierPayload(code, name, siteId))))
+                .andExpect(status().isOk())
+                .andReturn();
+        return readBody(result).path("data").path("id").asLong();
+    }
+
+    private long createMaterial(String token, String name, String type, String unit, double safetyStock, Long siteId)
+            throws Exception {
+        MvcResult result = mockMvc.perform(post("/api/m4/materials")
+                        .header("Authorization", bearer(token))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json(materialPayload(name, type, unit, safetyStock, siteId))))
+                .andExpect(status().isOk())
+                .andReturn();
+        return readBody(result).path("data").path("id").asLong();
+    }
+
+    private long createInspectionItem(String token, String name, String materialType, String unit) throws Exception {
+        Map<String, Object> payload = new HashMap<>();
+        payload.put("itemName", name);
+        payload.put("sortOrder", 1);
+        payload.put("status", "ENABLED");
+        if (materialType != null) payload.put("materialType", materialType);
+        if (unit != null) payload.put("unit", unit);
+        MvcResult result = mockMvc.perform(post("/api/m4/inspection-items")
+                        .header("Authorization", bearer(token))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json(payload)))
+                .andExpect(status().isOk())
+                .andReturn();
+        return readBody(result).path("data").path("id").asLong();
+    }
+
+    private long createWeigh(String token, long materialId, long supplierId, double net, Long poId,
+                             Long appointmentId, String vehicleNo, String photoUrl) throws Exception {
+        MvcResult result = mockMvc.perform(post("/api/m4/weighbills")
+                        .header("Authorization", bearer(token))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json(weighPayload(materialId, supplierId, poId, appointmentId, vehicleNo,
+                                net + 10, 10, net, "2026-12-24T02:00:00Z", photoUrl))))
+                .andExpect(status().isOk())
+                .andReturn();
+        return readBody(result).path("data").path("id").asLong();
+    }
+
+    private long createInboundBatch(String token, long materialId, long supplierId, double net, long itemId)
+            throws Exception {
+        long weighId = createWeigh(token, materialId, supplierId, net, null, null, "京C" + uniqueSuffix().substring(0, 5), null);
+        MvcResult inspection = mockMvc.perform(post("/api/m4/inspections")
+                        .header("Authorization", bearer(token))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json(Map.of(
+                                "weighRecordId", weighId,
+                                "conclusion", "PASS",
+                                "items", List.of(Map.of("itemId", itemId, "resultValue", "合格", "qualified", true))
+                        ))))
+                .andExpect(status().isOk())
+                .andReturn();
+        long batchId = readBody(inspection).path("data").path("batchId").asLong();
+        mockMvc.perform(post("/api/m4/batches/" + batchId + "/inbound")
+                        .header("Authorization", bearer(token)))
+                .andExpect(status().isOk());
+        return batchId;
+    }
+
+    private void assertStock(String token, String materialName, double expected) throws Exception {
+        MvcResult result = mockMvc.perform(get("/api/m4/inventory/summary").param("keyword", materialName)
+                        .header("Authorization", bearer(token)))
+                .andExpect(status().isOk())
+                .andReturn();
+        JsonNode row = readBody(result).path("data").get(0);
+        assertThat(row.path("totalQuantity").asDouble()).isEqualTo(expected);
+    }
+
+    private void assertAuditContains(String token, String keyword, String action, String extra) throws Exception {
+        MvcResult result = mockMvc.perform(get("/api/system/audit-logs")
+                        .param("keyword", keyword)
+                        .param("size", "100")
+                        .header("Authorization", bearer(token)))
+                .andExpect(status().isOk())
+                .andReturn();
+        String body = readBody(result).toString();
+        assertThat(body).contains(action);
+        if (extra != null) {
+            assertThat(body).contains(extra);
+        }
+    }
+
+    private long createRole(String token, String code, String dataScope, List<Integer> permissionIds) throws Exception {
+        MvcResult result = mockMvc.perform(post("/api/system/roles")
+                        .header("Authorization", bearer(token))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json(Map.of(
+                                "code", code,
+                                "name", code,
+                                "dataScope", dataScope,
+                                "status", "ENABLED",
+                                "permissionIds", new ArrayList<>(permissionIds)
+                        ))))
+                .andExpect(status().isOk())
+                .andReturn();
+        return readBody(result).path("data").path("id").asLong();
+    }
+
+    private long createUser(String token, String username, String password, long orgId, long siteId,
+                            List<Long> roleIds) throws Exception {
+        MvcResult result = mockMvc.perform(post("/api/system/users")
+                        .header("Authorization", bearer(token))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json(Map.of(
+                                "username", username,
+                                "password", password,
+                                "realName", username,
+                                "orgId", orgId,
+                                "siteId", siteId,
+                                "roleIds", roleIds
+                        ))))
+                .andExpect(status().isOk())
+                .andReturn();
+        return readBody(result).path("data").path("id").asLong();
+    }
+
+    private long prepareApprovedRecipe(String token, String suffix) throws Exception {
+        Map<String, Object> cement = new LinkedHashMap<>();
+        cement.put("materialName", "水泥-" + suffix);
+        cement.put("materialType", "CEMENT");
+        cement.put("theoreticalDosage", 300);
+        cement.put("moistureContent", 0);
+        cement.put("lossRate", 0);
+        Map<String, Object> sand = new LinkedHashMap<>();
+        sand.put("materialName", "砂-" + suffix);
+        sand.put("materialType", "SAND");
+        sand.put("theoreticalDosage", 750);
+        sand.put("moistureContent", 5);
+        sand.put("lossRate", 2);
+        Map<String, Object> water = new LinkedHashMap<>();
+        water.put("materialName", "水-" + suffix);
+        water.put("materialType", "WATER");
+        water.put("theoreticalDosage", 160);
+        water.put("moistureContent", 0);
+        water.put("lossRate", 0);
+        MvcResult recursive = mockMvc.perform(post("/api/m3/recipes")
+                        .header("Authorization", bearer(token))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json(Map.of(
+                                "code", "REC-M4-" + suffix,
+                                "name", "M4 倒冲配方",
+                                "strengthGrade", "C30",
+                                "slump", "180±20mm",
+                                "status", "ENABLED",
+                                "items", List.of(cement, sand, water)
+                        ))))
+                .andExpect(status().isOk())
+                .andReturn();
+        long versionId = readBody(recursive).path("data").path("versions").get(0).path("id").asLong();
+        mockMvc.perform(post("/api/m3/recipe-versions/" + versionId + "/submit")
+                        .header("Authorization", bearer(token)))
+                .andExpect(status().isOk());
+        mockMvc.perform(post("/api/m3/recipe-versions/" + versionId + "/approve")
+                        .header("Authorization", bearer(token)))
+                .andExpect(status().isOk());
+        return versionId;
+    }
+
+    private long createLine(String token, String code) throws Exception {
+        MvcResult result = mockMvc.perform(post("/api/m2/lines")
+                        .header("Authorization", bearer(token))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json(Map.of(
+                                "code", code,
+                                "name", code,
+                                "capacityUnit", "VOLUME",
+                                "dailyCapacity", 1000,
+                                "truckVolume", 8,
+                                "overCapacityPolicy", "WARN",
+                                "status", "ENABLED",
+                                "slots", List.of()
+                        ))))
+                .andExpect(status().isOk())
+                .andReturn();
+        return readBody(result).path("data").path("id").asLong();
+    }
+
+    private long prepareConfirmedOrder(String token, String suffix) throws Exception {
+        MvcResult customer = mockMvc.perform(post("/api/m1/customers")
+                        .header("Authorization", bearer(token))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json(Map.of("code", "CUS-M4-" + suffix, "name", "M4 客户", "status", "ENABLED"))))
+                .andExpect(status().isOk())
+                .andReturn();
+        long customerId = readBody(customer).path("data").path("id").asLong();
+        MvcResult site = mockMvc.perform(post("/api/m1/construction-sites")
+                        .header("Authorization", bearer(token))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json(Map.of("customerId", customerId, "code", "CS-M4-" + suffix,
+                                "name", "M4 工地", "status", "ENABLED"))))
+                .andExpect(status().isOk())
+                .andReturn();
+        long constructionSiteId = readBody(site).path("data").path("id").asLong();
+        MvcResult contract = mockMvc.perform(post("/api/m1/contracts")
+                        .header("Authorization", bearer(token))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json(Map.of(
+                                "customerId", customerId,
+                                "contractNo", "HT-M4-" + suffix,
+                                "name", "M4 合同",
+                                "totalVolume", 1000,
+                                "startDate", "2026-01-01",
+                                "endDate", "2035-12-31",
+                                "initialPrices", List.of(Map.of("strengthGrade", "C30", "unitPrice", 420))
+                        ))))
+                .andExpect(status().isOk())
+                .andReturn();
+        long contractId = readBody(contract).path("data").path("contract").path("id").asLong();
+        mockMvc.perform(post("/api/m1/contracts/" + contractId + "/activate")
+                        .header("Authorization", bearer(token)))
+                .andExpect(status().isOk());
+        MvcResult order = mockMvc.perform(post("/api/m1/orders")
+                        .header("Authorization", bearer(token))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json(Map.of(
+                                "customerId", customerId,
+                                "constructionSiteId", constructionSiteId,
+                                "contractId", contractId,
+                                "strengthGrade", "C30",
+                                "volume", 10,
+                                "pouringTime", "2031-07-01T02:00:00Z"
+                        ))))
+                .andExpect(status().isOk())
+                .andReturn();
+        long orderId = readBody(order).path("data").path("id").asLong();
+        mockMvc.perform(post("/api/m1/orders/" + orderId + "/confirm")
+                        .header("Authorization", bearer(token)))
+                .andExpect(status().isOk());
+        return orderId;
+    }
+
+    private long createTask(String token, long orderId, long lineId, Long recipeVersionId, String planDate)
+            throws Exception {
+        Map<String, Object> payload = new HashMap<>();
+        payload.put("orderId", orderId);
+        payload.put("lineId", lineId);
+        payload.put("planDate", planDate);
+        payload.put("startTime", "08:00");
+        payload.put("endTime", "10:00");
+        payload.put("priority", 5);
+        if (recipeVersionId != null) {
+            payload.put("recipeVersionId", recipeVersionId);
+        }
+        MvcResult result = mockMvc.perform(post("/api/m2/tasks")
+                        .header("Authorization", bearer(token))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json(payload)))
+                .andExpect(status().isOk())
+                .andReturn();
+        return readBody(result).path("data").path("id").asLong();
+    }
+}

@@ -41,6 +41,7 @@ public final class TaskDtos {
             BigDecimal truckVolume,
             Integer truckCount,
             String recipeVersionPlaceholder,
+            Long recipeVersionId,
             String status,
             String remark,
             Instant createdAt,
@@ -71,6 +72,7 @@ public final class TaskDtos {
             BigDecimal truckVolume,
             @Size(max = 64, message = "配合比版本占位长度不能超过 64 位")
             String recipeVersionPlaceholder,
+            Long recipeVersionId,
             @Size(max = 500, message = "备注长度不能超过 500 位")
             String remark
     ) {
@@ -98,6 +100,7 @@ public final class TaskDtos {
             BigDecimal truckVolume,
             @Size(max = 64, message = "配合比版本占位长度不能超过 64 位")
             String recipeVersionPlaceholder,
+            Long recipeVersionId,
             @Size(max = 500, message = "备注长度不能超过 500 位")
             String remark
     ) {

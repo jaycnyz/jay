@@ -198,4 +198,15 @@ public final class RecipeDtos {
             String impermeabilityGrade
     ) {
     }
+
+    public record RecipeVersionOption(
+            Long recipeId,
+            String recipeCode,
+            String recipeName,
+            Long versionId,
+            Integer versionNo,
+            String status,
+            String strengthGrade
+    ) {
+    }
 }

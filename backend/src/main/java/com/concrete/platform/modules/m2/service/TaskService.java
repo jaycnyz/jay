@@ -16,6 +16,11 @@ import com.concrete.platform.modules.m2.dto.TaskDtos.TaskVo;
 import com.concrete.platform.modules.m2.entity.ProductionLine;
 import com.concrete.platform.modules.m2.entity.ProductionTask;
 import com.concrete.platform.modules.m2.repository.ProductionTaskRepository;
+import com.concrete.platform.modules.m3.entity.MixRecipe;
+import com.concrete.platform.modules.m3.entity.MixRecipeVersion;
+import com.concrete.platform.modules.m3.repository.MixRecipeRepository;
+import com.concrete.platform.modules.m3.repository.MixRecipeVersionRepository;
+import com.concrete.platform.modules.m3.service.M3ScopeService;
 import com.concrete.platform.modules.system.SystemConstants;
 import jakarta.persistence.criteria.Predicate;
 import org.springframework.data.domain.Page;
@@ -56,6 +61,9 @@ public class TaskService {
     private final BizCustomerRepository customerRepository;
     private final BizConstructionSiteRepository constructionSiteRepository;
     private final M2ScopeService scopeService;
+    private final MixRecipeVersionRepository recipeVersionRepository;
+    private final MixRecipeRepository recipeRepository;
+    private final M3ScopeService m3ScopeService;
 
     public TaskService(ProductionTaskRepository taskRepository,
                        ProductionLineService lineService,
@@ -63,7 +71,10 @@ public class TaskService {
                        BizOrderRepository orderRepository,
                        BizCustomerRepository customerRepository,
                        BizConstructionSiteRepository constructionSiteRepository,
-                       M2ScopeService scopeService) {
+                       M2ScopeService scopeService,
+                       MixRecipeVersionRepository recipeVersionRepository,
+                       MixRecipeRepository recipeRepository,
+                       M3ScopeService m3ScopeService) {
         this.taskRepository = taskRepository;
         this.lineService = lineService;
         this.capacityService = capacityService;
@@ -71,6 +82,9 @@ public class TaskService {
         this.customerRepository = customerRepository;
         this.constructionSiteRepository = constructionSiteRepository;
         this.scopeService = scopeService;
+        this.recipeVersionRepository = recipeVersionRepository;
+        this.recipeRepository = recipeRepository;
+        this.m3ScopeService = m3ScopeService;
     }
 
     public PageResult<TaskVo> page(int page, int size, String keyword, String status, Long lineId, Long orderId,
@@ -180,6 +194,7 @@ public class TaskService {
         task.setTruckVolume(truckVolume);
         task.setTruckCount(truckCount);
         task.setRecipeVersionPlaceholder(trimToNull(request.recipeVersionPlaceholder()));
+        task.setRecipeVersionId(resolveRecipeVersionId(request.recipeVersionId(), order, current));
         task.setStatus(DRAFT);
         task.setRemark(trimToNull(request.remark()));
         task.setCreatedBy(current.getId());
@@ -227,10 +242,27 @@ public class TaskService {
         task.setTruckVolume(truckVolume);
         task.setTruckCount(truckCount);
         task.setRecipeVersionPlaceholder(trimToNull(request.recipeVersionPlaceholder()));
+        task.setRecipeVersionId(resolveRecipeVersionId(request.recipeVersionId(), order, current));
         task.setRemark(trimToNull(request.remark()));
         task.setUpdatedBy(current.getId());
         taskRepository.save(task);
         return withWarnings(toVoList(List.of(task)).get(0), warnings);
+    }
+
+    private Long resolveRecipeVersionId(Long recipeVersionId, BizOrder order, LoginUser current) {
+        if (recipeVersionId == null) {
+            return null;
+        }
+        long tenantId = scopeService.tenantId();
+        MixRecipeVersion version = recipeVersionRepository.findByIdAndTenantId(recipeVersionId, tenantId)
+                .orElseThrow(() -> BizException.notFound("配方版本不存在"));
+        MixRecipe recipe = recipeRepository.findByIdAndTenantId(version.getRecipeId(), tenantId)
+                .orElseThrow(() -> BizException.notFound("配方不存在"));
+        if (!recipe.getSiteId().equals(order.getSiteId())) {
+            throw BizException.badRequest("配方版本与订单不属于同一站点");
+        }
+        m3ScopeService.assertSiteAccess(current, recipe.getSiteId());
+        return version.getId();
     }
 
     @Transactional
@@ -336,7 +368,7 @@ public class TaskService {
                     line == null ? null : line.getName(), task.getPlanDate(), task.getPlannedStart(),
                     task.getPlannedEnd(), task.getPriority(), task.getIsInserted(), task.getStrengthGrade(),
                     task.getVolume(), task.getTruckVolume(), task.getTruckCount(),
-                    task.getRecipeVersionPlaceholder(), task.getStatus(), task.getRemark(),
+                    task.getRecipeVersionPlaceholder(), task.getRecipeVersionId(), task.getStatus(), task.getRemark(),
                     task.getCreatedAt(), List.of());
         }).toList();
     }
@@ -346,7 +378,8 @@ public class TaskService {
                 vo.constructionSiteId(), vo.constructionSiteName(), vo.pouringTime(), vo.lineId(), vo.lineName(),
                 vo.planDate(), vo.plannedStart(), vo.plannedEnd(), vo.priority(), vo.isInserted(),
                 vo.strengthGrade(), vo.volume(), vo.truckVolume(), vo.truckCount(), vo.recipeVersionPlaceholder(),
-                vo.status(), vo.remark(), vo.createdAt(), warnings == null ? List.of() : warnings);
+                vo.recipeVersionId(), vo.status(), vo.remark(), vo.createdAt(),
+                warnings == null ? List.of() : warnings);
     }
 
     private String generateTaskNo(long tenantId) {

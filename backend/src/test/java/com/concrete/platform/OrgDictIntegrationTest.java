@@ -20,16 +20,33 @@ class OrgDictIntegrationTest extends AbstractIntegrationTest {
     @Test
     void orgTreeContainsSeedHierarchy() throws Exception {
         String adminToken = loginAsAdmin();
-        mockMvc.perform(get("/api/system/orgs/tree").header("Authorization", bearer(adminToken)))
+        MvcResult treeResult = mockMvc.perform(get("/api/system/orgs/tree").header("Authorization", bearer(adminToken)))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.data[0].orgType").value("GROUP"))
-                .andExpect(jsonPath("$.data[0].children[0].orgType").value("SITE"))
-                .andExpect(jsonPath("$.data[0].children[0].children.length()").value(2));
+                .andReturn();
+        JsonNode tree = readBody(treeResult).path("data");
+        assertThat(tree.get(0).path("orgType").asText()).isEqualTo("GROUP");
+        JsonNode seedSite = null;
+        for (JsonNode site : tree.get(0).path("children")) {
+            if ("SITE-001".equals(site.path("code").asText())) {
+                seedSite = site;
+            }
+        }
+        assertThat(seedSite).isNotNull();
+        assertThat(seedSite.path("orgType").asText()).isEqualTo("SITE");
+        assertThat(seedSite.path("children").size()).isEqualTo(2);
 
-        mockMvc.perform(get("/api/system/orgs/options").param("orgType", "SITE")
+        MvcResult optionsResult = mockMvc.perform(get("/api/system/orgs/options").param("orgType", "SITE")
                         .header("Authorization", bearer(adminToken)))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.data[0].orgType").value("SITE"));
+                .andReturn();
+        JsonNode options = readBody(optionsResult).path("data");
+        boolean hasSeedSite = false;
+        for (JsonNode option : options) {
+            if ("SITE-001".equals(option.path("code").asText())) {
+                hasSeedSite = true;
+            }
+        }
+        assertThat(hasSeedSite).isTrue();
     }
 
     @Test

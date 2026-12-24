@@ -45,8 +45,8 @@
             <span v-else>-</span>
           </template>
         </el-table-column>
-        <el-table-column prop="recipeVersionPlaceholder" label="配合比版本(占位)" min-width="120">
-          <template #default="{ row }">{{ row.recipeVersionPlaceholder || '-' }}</template>
+        <el-table-column label="配方版本" min-width="130">
+          <template #default="{ row }">{{ recipeVersionLabel(row) }}</template>
         </el-table-column>
         <el-table-column label="状态" width="90">
           <template #default="{ row }">
@@ -137,8 +137,16 @@
             </el-form-item>
           </el-col>
         </el-row>
-        <el-form-item label="配合比版本" prop="recipeVersionPlaceholder">
-          <el-input v-model="form.recipeVersionPlaceholder" placeholder="M3 接入前可留空（占位字段）" />
+        <el-form-item label="配方版本" prop="recipeVersionId">
+          <el-select v-model="form.recipeVersionId" filterable clearable placeholder="可选，留空则 M4 不执行倒冲" style="width: 100%">
+            <el-option v-for="v in recipeVersionOptions" :key="v.versionId"
+              :label="`${v.recipeName}（${v.recipeCode}）· V${v.versionNo} · ${v.strengthGrade}`"
+              :value="v.versionId" />
+          </el-select>
+          <span class="form-tip">绑定 M3 生效版本后，可按任务方量执行原材料倒冲</span>
+        </el-form-item>
+        <el-form-item label="配合比说明" prop="recipeVersionPlaceholder">
+          <el-input v-model="form.recipeVersionPlaceholder" placeholder="可选，补充说明" />
         </el-form-item>
         <el-form-item label="备注" prop="remark">
           <el-input v-model="form.remark" type="textarea" :rows="2" />
@@ -169,6 +177,7 @@ import {
   type TaskItem
 } from '@/api/m2'
 import { fetchOrders, type OrderItem } from '@/api/m1'
+import { fetchRecipeVersionOptions, type RecipeVersionOption } from '@/api/m3'
 import { useAuthStore } from '@/stores/auth'
 import { formatTime } from '@/utils/auth'
 
@@ -178,6 +187,7 @@ const rows = ref<TaskItem[]>([])
 const total = ref(0)
 const lineOptions = ref<LineOption[]>([])
 const orderOptions = ref<OrderItem[]>([])
+const recipeVersionOptions = ref<RecipeVersionOption[]>([])
 const dateRange = ref<[string, string] | null>(null)
 const query = reactive({
   page: 1,
@@ -266,6 +276,7 @@ const form = reactive({
   truckVolume: 8,
   priority: 5,
   isInserted: false,
+  recipeVersionId: undefined as number | undefined,
   recipeVersionPlaceholder: '',
   remark: ''
 })
@@ -313,8 +324,26 @@ function resetForm() {
   form.truckVolume = 8
   form.priority = 5
   form.isInserted = false
+  form.recipeVersionId = undefined
   form.recipeVersionPlaceholder = ''
   form.remark = ''
+}
+
+function recipeVersionLabel(row: TaskItem): string {
+  if (row.recipeVersionId) {
+    const option = recipeVersionOptions.value.find((v) => v.versionId === row.recipeVersionId)
+    if (option) return `${option.recipeName} · V${option.versionNo}`
+    return `版本 #${row.recipeVersionId}`
+  }
+  return row.recipeVersionPlaceholder || '-'
+}
+
+async function loadRecipeVersionOptions() {
+  try {
+    recipeVersionOptions.value = await fetchRecipeVersionOptions()
+  } catch {
+    recipeVersionOptions.value = []
+  }
 }
 
 async function openCreate(insert: boolean) {
@@ -361,6 +390,7 @@ async function openEdit(row: TaskItem) {
   form.truckVolume = row.truckVolume
   form.priority = row.priority
   form.isInserted = row.isInserted
+  form.recipeVersionId = row.recipeVersionId
   form.recipeVersionPlaceholder = row.recipeVersionPlaceholder || ''
   form.remark = row.remark || ''
   formVisible.value = true
@@ -382,6 +412,7 @@ async function submitForm() {
         priority: form.priority,
         isInserted: form.isInserted,
         truckVolume: form.truckVolume,
+        recipeVersionId: form.recipeVersionId,
         recipeVersionPlaceholder: form.recipeVersionPlaceholder || undefined,
         remark: form.remark || undefined
       })
@@ -400,6 +431,7 @@ async function submitForm() {
         priority: form.priority,
         isInserted: form.isInserted,
         truckVolume: form.truckVolume,
+        recipeVersionId: form.recipeVersionId,
         recipeVersionPlaceholder: form.recipeVersionPlaceholder || undefined,
         remark: form.remark || undefined
       })
@@ -449,7 +481,8 @@ async function onCancel(row: TaskItem) {
 onMounted(async () => {
   await Promise.all([
     loadData(),
-    fetchLineOptions().then((data) => (lineOptions.value = data)).catch(() => undefined)
+    fetchLineOptions().then((data) => (lineOptions.value = data)).catch(() => undefined),
+    loadRecipeVersionOptions()
   ])
 })
 </script>

@@ -23,6 +23,16 @@ export interface RecipeItem {
   remark?: string
 }
 
+export interface RecipeVersionOption {
+  recipeId: number
+  recipeCode: string
+  recipeName: string
+  versionId: number
+  versionNo: number
+  status: string
+  strengthGrade: string
+}
+
 export interface RecipeVersion {
   id: number
   recipeId: number
@@ -279,6 +289,10 @@ export function createMaterialPrice(data: MaterialPricePayload): Promise<Materia
 }
 export function updateMaterialPrice(id: number, data: MaterialPricePayload): Promise<MaterialPriceItem> {
   return put<MaterialPriceItem>(`/m3/material-prices/${id}`, data)
+}
+
+export function fetchRecipeVersionOptions(): Promise<RecipeVersionOption[]> {
+  return get<RecipeVersionOption[]>('/m3/recipe-versions/options')
 }
 
 export function convertRecipe(versionId: number, data: ConversionPayload): Promise<ConversionResult> {

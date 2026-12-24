@@ -78,6 +78,7 @@ export interface TaskItem {
   truckVolume: number
   truckCount: number
   recipeVersionPlaceholder?: string
+  recipeVersionId?: number
   status: string
   remark?: string
   createdAt?: string
@@ -95,6 +96,7 @@ export interface TaskCreatePayload {
   isInserted?: boolean
   truckVolume?: number
   recipeVersionPlaceholder?: string
+  recipeVersionId?: number
   remark?: string
 }
 
@@ -108,6 +110,7 @@ export interface TaskUpdatePayload {
   isInserted?: boolean
   truckVolume?: number
   recipeVersionPlaceholder?: string
+  recipeVersionId?: number
   remark?: string
 }
 
