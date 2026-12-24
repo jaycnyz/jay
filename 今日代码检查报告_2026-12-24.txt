@@ -1,0 +1,106 @@
+今日代码检查问题清单
+====================
+
+检查日期：2026-12-24
+仓库：jay（https://github.com/jaycnyz/jay.git），默认分支 master
+检查范围：master 最新提交及其变更文件
+检查环境：Linux 沙箱；仓库为浅克隆；环境未安装 JDK/javac，以下编译类结论基于源码静态核对，未实际执行编译
+
+一、变更概览
+------------
+- master 最新提交：e97070b（2018-12-29 16:15:55 +0800，提交说明 "init"）
+- 今日（2026-12-24）仓库无新增提交，也无未提交的工作区变更。
+- 最新提交相对上一提交 4b710f3 的变更文件：
+  - src/hiberinate/Employee.java（修改）
+  - .classpath、.project、.gitignore、.settings/org.eclipse.jdt.core.prefs（新增）
+- 仓库内其余源码文件：src/hiberinate/Manager.java、Attend.java、Payment.java（均为空接口）
+- 未发现后端 Spring、前端 Vue、SQL 迁移等其他类型代码。
+
+二、问题清单
+------------
+
+【严重-01】Employee.java 中引用了不存在的类型 Payments，导致编译失败
+- 文件位置：src/hiberinate/Employee.java:27
+- 代码：private Set<Payment>payments=new HashSet<Payments>();
+- 预期结果：泛型实参与变量声明类型一致，应使用已定义的 Payment 类型。
+- 实际结果：Payments 未在任何文件中定义，HashSet<Payments> 无法赋值给 Set<Payment>，且 Payments 符号无法解析，编译报错。
+- 严重级别：严重（阻断编译）
+- 修复建议：改为 new HashSet<Payment>()。
+
+【严重-02】类体提前闭合，5 个方法被写在类外，导致编译失败
+- 文件位置：src/hiberinate/Employee.java:34-70（类闭合大括号在第 34 行，clone/equals/finalize/hashCode/toString 位于第 40-70 行）
+- 预期结果：所有 @Override 方法应位于 Employee 类体内部。
+- 实际结果：第 34 行已闭合 Employee 类，后续第 40-70 行的 @Override 方法成为包级非法成员，编译报错（class, interface, or enum expected）。
+- 严重级别：严重（阻断编译）
+- 说明：该问题由最新提交 e97070b 引入（上一版本 4b710f3 中类闭合大括号在文件末尾）。
+- 修复建议：删除第 34 行提前闭合的大括号，将类闭合大括号保留在文件末尾；同时整理残留的空行。
+
+【严重-03】如按类外方法保留，equals/hashCode 等逻辑也不符合实体语义（业务正确性风险）
+- 文件位置：src/hiberinate/Employee.java:46-62
+- 预期结果：Employee 作为可持久化实体，equals/hashCode 应基于业务标识（如 id）实现。
+- 实际结果：equals 直接调用 super.equals(arg0)，hashCode 直接调用 super.hashCode()，即使用 Object 的引用相等语义；同一 id 的两个 Employee 实例会被判为不相等，放入 HashSet/HashMap 时可能重复或无法命中。
+- 严重级别：严重（修复编译后仍会造成数据去重/关联错误）
+- 修复建议：按业务主键 id 实现 equals/hashCode（注意 Hibernate 代理与 unsaved 状态），或明确移除重写。
+
+【严重-04】引入不可用/内部 JDK API 导入，标准 JDK 下无法编译
+- 文件位置：src/hiberinate/Employee.java:8-13
+- 代码：
+  import org.omg.CORBA.PRIVATE_MEMBER;
+  import org.omg.CORBA.PUBLIC_MEMBER;
+  import com.sun.jndi.ldap.ManageReferralControl;
+  import jdk.internal.dynalink.beans.StaticClass;
+- 预期结果：仅导入实际使用的公开、标准 API。
+- 实际结果：
+  1) 这 4 个导入均未被使用；
+  2) org.omg.CORBA 相关类在 JDK 11 起已移除（工程 .classpath 指定 jre1.8.0_192，但一旦升级 JDK 即失败）；
+  3) jdk.internal.dynalink.beans.StaticClass 为 JDK 内部包，默认模块访问限制下无法编译；com.sun.jndi.ldap.ManageReferralControl 属内部实现类，跨 JDK 版本不稳定。
+- 严重级别：严重（可移植性与编译失败风险）
+- 修复建议：删除以上 4 个未使用的导入，同时删除未使用的 java.io.BufferedInputStream 导入。
+
+【一般-05】Serializable 实体包含非 Serializable 字段类型，序列化存在失败风险
+- 文件位置：src/hiberinate/Employee.java:18、25-27；src/hiberinate/Manager.java、Attend.java、Payment.java
+- 预期结果：Serializable 类的所有非 transient 字段类型均应可序列化。
+- 实际结果：Employee 实现 Serializable，但字段 manager（Manager）、attends（Set<Attend>）、payments（Set<Payment>）所依赖的 Manager/Attend/Payment 均为未继承 Serializable 的空接口；若运行时实现类未实现 Serializable，序列化将抛出 NotSerializableException。此外三个接口当前没有任何方法/属性定义，无法承载业务数据。
+- 严重级别：一般（需确认实体设计与序列化场景）
+- 修复建议：明确 Manager/Attend/Payment 是实体还是接口；若为实体应补充字段并实现 Serializable（或使用明确的主键/关联注解）；若仅作为接口，需确保实现类可序列化，并将不需要序列化的关联字段标记 transient。
+
+【一般-06】金额字段使用 double，存在精度风险
+- 文件位置：src/hiberinate/Employee.java:24
+- 代码：private double salary;
+- 预期结果：金额/薪资字段应使用 BigDecimal（或数据库 decimal + BigDecimal）。
+- 实际结果：double 为二进制浮点，无法精确表示多数十进制金额，累计计算结果可能产生舍入误差。
+- 严重级别：一般（财务数据正确性风险）
+- 修复建议：改为 BigDecimal salary，并在持久化映射中指定精度和小数位。
+
+【一般-07】密码字段明文存储且无访问控制/脱敏
+- 文件位置：src/hiberinate/Employee.java:23
+- 代码：private String pass;
+- 预期结果：密码不应明文保存，也不应通过默认 toString/序列化暴露。
+- 实际结果：字段为明文 String，类实现了 Serializable 且重写了 toString（当前调用 super.toString 未暴露，但后续易误改）；无加密/哈希处理。
+- 严重级别：一般（安全隐患）
+- 修复建议：存储加盐哈希（如 BCrypt），字段命名避免使用 pass 直接外泄，必要时排除序列化或脱敏输出。
+
+【一般-08】空接口无任何定义，与 Employee 的字段/关联设计不匹配
+- 文件位置：src/hiberinate/Manager.java:1-5、Attend.java:1-5、Payment.java:1-5
+- 预期结果：作为 Employee 的关联类型，应具备实体属性（如经理姓名、考勤时间、支付记录等）及持久化标识。
+- 实际结果：三个文件均为空接口，既不能实例化也不能保存状态；Employee 中 Set<Attend>/Set<Payment>/Manager 字段无法承载有效数据。
+- 严重级别：一般（功能不可用）
+- 修复建议：根据业务需求补充接口方法，或改为实体类并补充主键、字段、getter/setter。
+
+【提示-09】代码规范与可维护性问题
+- 文件位置：src/hiberinate/Employee.java:1、15-38、40-70；整体目录/项目配置
+- 具体表现：
+  1) 包名 hiberinate 拼写不规范（Hibernate 应为 hibernate），且与目录名一致但语义错误；
+  2) 类声明、成员变量、大括号缩进混乱（第 15-18 行、第 20-27 行、第 34-44 行存在多余空行与不规则缩进）；
+  3) 字段无 getter/setter，私有字段当前不可访问；
+  4) 方法体包含模板化 "// TODO Auto-generated method stub"，未清理；
+  5) finalize() 自 JDK 9 起已废弃且不可靠；
+  6) .project 名称为 "demo"，与仓库/项目名称不一致；工程仅 Eclipse 配置，无 Maven/Gradle 构建文件，缺少依赖管理（Manager/Attend/Payment 为自定义类型尚可，但缺少 Hibernate/Spring 依赖声明）。
+- 严重级别：提示（不影响当前编译修复，但影响后续集成与维护）
+- 修复建议：统一代码格式化，清理无用导入与 TODO，补充构建文件（pom.xml/build.gradle）及依赖，修正包名或至少确认命名规范。
+
+三、结论
+--------
+- 最新提交 e97070b 修改的 Employee.java 存在 2 个直接导致编译失败的严重语法/类型错误（严重-01、严重-02），且最新提交本身引入了类体提前闭合的回归；另有 equals/hashCode 语义错误与非法 JDK 内部导入问题。
+- 因此本次检查不通过，需开发修复上述严重问题后重新验证。
+- 已验证事实：提交记录、文件内容、Git 差异均已核对；编译类问题因环境无 javac 未实际执行编译，为基于源码的静态判定。
