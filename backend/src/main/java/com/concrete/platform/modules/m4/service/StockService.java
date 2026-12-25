@@ -128,9 +128,9 @@ public class StockService {
      */
     @Transactional
     public void receiveInbound(MaterialBatch batch, LoginUser current) {
+        // 入库时锁定批次库存行（不存在则依赖唯一约束 + 批次行锁保证不重复创建）
         InventoryStock stock = stockRepository
-                .findByTenantIdAndSiteIdAndMaterialIdAndBatchId(batch.getTenantId(), batch.getSiteId(),
-                        batch.getMaterialId(), batch.getId())
+                .findForUpdate(batch.getTenantId(), batch.getSiteId(), batch.getMaterialId(), batch.getId())
                 .orElseGet(() -> {
                     InventoryStock created = new InventoryStock();
                     created.setTenantId(batch.getTenantId());
@@ -298,7 +298,8 @@ public class StockService {
     public BackflushResultVo backflush(BackflushRequest request) {
         LoginUser current = scopeService.current();
         long tenantId = scopeService.tenantId();
-        ProductionTask task = taskRepository.findByIdAndTenantId(request.taskId(), tenantId)
+        // 锁定任务行：同一任务的并发倒冲串行执行，避免重复扣减库存
+        ProductionTask task = taskRepository.findByIdAndTenantIdForUpdate(request.taskId(), tenantId)
                 .orElseThrow(() -> BizException.notFound("任务单不存在"));
         scopeService.assertSiteAccess(current, task.getSiteId());
         if ("CANCELLED".equals(task.getStatus())) {
@@ -349,6 +350,9 @@ public class StockService {
                 throw BizException.badRequest("配方中不存在材料：" + overrideName);
             }
         }
+        // 按材料 ID 升序统一加锁，避免并发倒冲不同材料顺序造成死锁
+        lines.stream().map(line -> line.material().getId()).distinct().sorted()
+                .forEach(materialId -> stockRepository.findByMaterialForUpdate(tenantId, task.getSiteId(), materialId));
         Instant occurredAt = Instant.now();
         List<MaterialIssue> created = new ArrayList<>();
         for (BackflushLine line : lines) {
@@ -407,7 +411,7 @@ public class StockService {
     @Transactional
     public void recordLoss(LossCreateRequest request) {
         LoginUser current = scopeService.current();
-        MaterialBatch batch = requireBatch(request.batchId(), current);
+        MaterialBatch batch = requireBatchForUpdate(request.batchId(), current);
         if (!"IN_STOCK".equals(batch.getStatus())) {
             throw BizException.badRequest("仅已入库批次可登记损耗");
         }
@@ -423,11 +427,12 @@ public class StockService {
     @Transactional
     public StocktakeVo stocktake(StocktakeCreateRequest request) {
         LoginUser current = scopeService.current();
-        MaterialBatch batch = requireBatch(request.batchId(), current);
+        MaterialBatch batch = requireBatchForUpdate(request.batchId(), current);
         if (!"IN_STOCK".equals(batch.getStatus())) {
             throw BizException.badRequest("仅已入库批次可盘点");
         }
-        InventoryStock stock = stockRepository.findByBatchId(batch.getId())
+        // 锁定库存行后再读取账面数，避免与出库/其他盘点并发导致覆盖或账实不一致
+        InventoryStock stock = stockRepository.findByBatchIdForUpdate(batch.getId())
                 .orElseThrow(() -> BizException.badRequest("批次库存记录不存在"));
         BigDecimal book = safe(stock.getQuantity());
         BigDecimal counted = request.countedQuantity();
@@ -501,7 +506,8 @@ public class StockService {
     @Transactional
     public ReturnVo returnBatch(ReturnCreateRequest request) {
         LoginUser current = scopeService.current();
-        MaterialBatch batch = requireBatch(request.batchId(), current);
+        // 锁定批次行：并发退货串行化，按已退数量与剩余可退数量判断状态
+        MaterialBatch batch = requireBatchForUpdate(request.batchId(), current);
         if ("RETURNED".equals(batch.getStatus())) {
             throw BizException.badRequest("批次已退货");
         }
@@ -523,18 +529,28 @@ public class StockService {
         materialReturn.setCreatedBy(current.getId());
         materialReturn.setUpdatedBy(current.getId());
         if ("REJECTED".equals(batch.getStatus())) {
-            BigDecimal qty = quantity == null ? batch.getNetWeight() : quantity;
-            if (qty.compareTo(BigDecimal.ZERO) <= 0 || qty.compareTo(batch.getNetWeight()) > 0) {
-                throw BizException.badRequest("退货数量必须大于 0 且不超过批次净重");
+            BigDecimal netWeight = safe(batch.getNetWeight());
+            BigDecimal alreadyReturned = safe(returnRepository.sumQuantityByBatch(batch.getTenantId(), batch.getId()));
+            BigDecimal remaining = netWeight.subtract(alreadyReturned);
+            if (remaining.compareTo(BigDecimal.ZERO) <= 0) {
+                throw BizException.badRequest("批次已全部退货");
+            }
+            BigDecimal qty = quantity == null ? remaining : quantity;
+            if (qty.compareTo(BigDecimal.ZERO) <= 0 || qty.compareTo(remaining) > 0) {
+                throw BizException.badRequest("退货数量必须大于 0 且不超过剩余可退数量（剩余 "
+                        + remaining.stripTrailingZeros().toPlainString() + "）");
             }
             materialReturn.setQuantity(qty);
             returnRepository.save(materialReturn);
-            batch.setStatus("RETURNED");
-            batch.setUpdatedBy(current.getId());
-            batchRepository.save(batch);
-            markWeighReturned(batch, current);
+            // 仅当累计已退数量达到批次净重时才置为 RETURNED，部分退货后保持 REJECTED 以支持继续退剩余部分
+            if (alreadyReturned.add(qty).compareTo(netWeight) >= 0) {
+                batch.setStatus("RETURNED");
+                batch.setUpdatedBy(current.getId());
+                batchRepository.save(batch);
+                markWeighReturned(batch, current);
+            }
         } else {
-            InventoryStock stock = stockRepository.findByBatchId(batch.getId())
+            InventoryStock stock = stockRepository.findByBatchIdForUpdate(batch.getId())
                     .orElseThrow(() -> BizException.badRequest("批次库存不存在"));
             BigDecimal available = safe(stock.getQuantity());
             BigDecimal qty = quantity == null ? available : quantity;
@@ -549,7 +565,7 @@ public class StockService {
             consume(batch.getSiteId(), batch.getMaterialId(), batch.getId(), qty, "RETURN", "RETURN",
                     materialReturn.getId(), materialReturn.getReturnNo(), returnTime,
                     trimToNull(request.reason()), current);
-            InventoryStock after = stockRepository.findByBatchId(batch.getId()).orElse(stock);
+            InventoryStock after = stockRepository.findByBatchIdForUpdate(batch.getId()).orElse(stock);
             if (safe(after.getQuantity()).compareTo(BigDecimal.ZERO) == 0) {
                 batch.setStatus("RETURNED");
                 batch.setUpdatedBy(current.getId());
@@ -598,6 +614,16 @@ public class StockService {
         return batch;
     }
 
+    /**
+     * 悲观写锁读取批次（入库、盘点、损耗、退货等状态流转使用）。
+     */
+    public MaterialBatch requireBatchForUpdate(Long id, LoginUser current) {
+        MaterialBatch batch = batchRepository.findByIdAndTenantIdForUpdate(id, scopeService.tenantId())
+                .orElseThrow(() -> BizException.notFound("批次不存在"));
+        scopeService.assertSiteAccess(current, batch.getSiteId());
+        return batch;
+    }
+
     private void markWeighReturned(MaterialBatch batch, LoginUser current) {
         WeighRecord weigh = weighRecordRepository.findByIdAndTenantId(batch.getWeighRecordId(), batch.getTenantId())
                 .orElse(null);
@@ -625,12 +651,14 @@ public class StockService {
                 .orElseThrow(() -> BizException.notFound("材料档案不存在"));
         List<InventoryStock> rows;
         if (preferredBatchId != null) {
+            // 悲观写锁锁定指定批次库存行，防止并发超扣
             InventoryStock stock = stockRepository
-                    .findByTenantIdAndSiteIdAndMaterialIdAndBatchId(material.getTenantId(), siteId, materialId, preferredBatchId)
+                    .findForUpdate(material.getTenantId(), siteId, materialId, preferredBatchId)
                     .orElseThrow(() -> BizException.badRequest("批次库存不存在"));
             rows = List.of(stock);
         } else {
-            rows = stockRepository.findByTenantIdAndSiteIdAndMaterialIdOrderByBatchIdAsc(
+            // 按 batchId 升序加锁锁定材料全部批次库存，保证 FIFO 扣减与并发操作串行化
+            rows = stockRepository.findByMaterialForUpdate(
                     material.getTenantId(), siteId, materialId);
         }
         BigDecimal available = rows.stream().map(s -> safe(s.getQuantity())).reduce(BigDecimal.ZERO, BigDecimal::add);

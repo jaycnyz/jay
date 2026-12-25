@@ -11,6 +11,12 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.Callable;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
@@ -242,6 +248,7 @@ class M4IntegrationTest extends AbstractIntegrationTest {
                 .andExpect(jsonPath("$.data.conclusion").value("FAIL"))
                 .andReturn();
         long batchId = readBody(failResult).path("data").path("batchId").asLong();
+        String batchNo = readBody(failResult).path("data").path("batchNo").asText();
 
         // 检验不合格阻止入库
         mockMvc.perform(post("/api/m4/batches/" + batchId + "/inbound")
@@ -249,19 +256,42 @@ class M4IntegrationTest extends AbstractIntegrationTest {
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.message").value(org.hamcrest.Matchers.containsString("检验不合格")));
 
-        // 不合格批次退货（无需扣库存）
+        // 不合格批次部分退货 10：批次保持 REJECTED，已退数量 10，剩余可退 20
         mockMvc.perform(post("/api/m4/returns")
                         .header("Authorization", bearer(adminToken))
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content(json(Map.of("batchId", batchId, "reason", "检验不合格退货"))))
+                        .content(json(Map.of("batchId", batchId, "quantity", 10, "reason", "部分退货"))))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.data.quantity").value(30.0))
+                .andExpect(jsonPath("$.data.quantity").value(10.0))
                 .andExpect(jsonPath("$.data.batchNo").isNotEmpty());
-
-        mockMvc.perform(get("/api/m4/batches").param("keyword", "").param("size", "100")
+        mockMvc.perform(get("/api/m4/batches").param("keyword", batchNo).param("size", "100")
                         .header("Authorization", bearer(adminToken)))
-                .andExpect(status().isOk());
-        // 状态：批次 RETURNED（通过再次入库/退货校验）
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.list[0].status").value("REJECTED"))
+                .andExpect(jsonPath("$.data.list[0].returnedQuantity").value(10.0));
+
+        // 超过剩余可退数量（剩余 20）被拒绝
+        mockMvc.perform(post("/api/m4/returns")
+                        .header("Authorization", bearer(adminToken))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json(Map.of("batchId", batchId, "quantity", 25, "reason", "超量退货"))))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.message").value(org.hamcrest.Matchers.containsString("剩余可退数量")));
+
+        // 继续退剩余 20：累计达到净重后批次置为 RETURNED
+        mockMvc.perform(post("/api/m4/returns")
+                        .header("Authorization", bearer(adminToken))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json(Map.of("batchId", batchId, "quantity", 20, "reason", "退剩余部分"))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.quantity").value(20.0));
+        mockMvc.perform(get("/api/m4/batches").param("keyword", batchNo).param("size", "100")
+                        .header("Authorization", bearer(adminToken)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.list[0].status").value("RETURNED"))
+                .andExpect(jsonPath("$.data.list[0].returnedQuantity").value(30.0));
+
+        // 已全部退货后不可再入库/退货
         mockMvc.perform(post("/api/m4/batches/" + batchId + "/inbound")
                         .header("Authorization", bearer(adminToken)))
                 .andExpect(status().isBadRequest());
@@ -275,7 +305,181 @@ class M4IntegrationTest extends AbstractIntegrationTest {
                         .header("Authorization", bearer(adminToken)))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data[0].totalQuantity").value(0.0));
-        assertAuditContains(adminToken, "退货管理", "退货", "检验不合格退货");
+        assertAuditContains(adminToken, "退货管理", "退货", "部分退货");
+    }
+
+    @Test
+    void concurrentIssuePreventsOverDeduction() throws Exception {
+        String adminToken = loginAsAdmin();
+        String suffix = uniqueSuffix();
+        long supplierId = createSupplier(adminToken, "SUP-CI-" + suffix, "并发领用供应商", null);
+        long itemId = createInspectionItem(adminToken, "并发领用快检-" + suffix, null, null);
+        long materialId = createMaterial(adminToken, "并发领用材料-" + suffix, "CEMENT", "吨", 0, null);
+        createInboundBatch(adminToken, materialId, supplierId, 10, itemId);
+
+        // 库存 10，6 个并发请求各领用 6：仅允许 1 个成功，其余库存不足被拒
+        List<Callable<Integer>> tasks = new ArrayList<>();
+        for (int i = 0; i < 6; i++) {
+            tasks.add(() -> mockMvc.perform(post("/api/m4/inventory/issues")
+                            .header("Authorization", bearer(adminToken))
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content(json(Map.of("materialId", materialId, "quantity", 6, "remark", "并发领用"))))
+                    .andReturn().getResponse().getStatus());
+        }
+        List<Integer> statuses = runConcurrently(tasks);
+        assertThat(statuses.stream().filter(s -> s == 200).count()).isEqualTo(1);
+        assertThat(statuses.stream().filter(s -> s == 400).count()).isEqualTo(5);
+        assertStock(adminToken, "并发领用材料-" + suffix, 4.0);
+
+        MvcResult ledger = mockMvc.perform(get("/api/m4/inventory/ledger")
+                        .param("materialId", String.valueOf(materialId))
+                        .param("bizType", "ISSUE")
+                        .param("size", "100")
+                        .header("Authorization", bearer(adminToken)))
+                .andExpect(status().isOk())
+                .andReturn();
+        assertThat(readBody(ledger).path("data").path("total").asLong()).isEqualTo(1);
+        assertThat(readBody(ledger).path("data").path("list").get(0).path("quantity").asDouble()).isEqualTo(6.0);
+    }
+
+    @Test
+    void concurrentInboundAndBackflushPreventDuplicates() throws Exception {
+        String adminToken = loginAsAdmin();
+        String suffix = uniqueSuffix();
+        long supplierId = createSupplier(adminToken, "SUP-CD-" + suffix, "并发入库供应商", null);
+        long itemId = createInspectionItem(adminToken, "并发入库快检-" + suffix, null, null);
+
+        // 1）同一批次并发入库 6 次：仅 1 次成功，库存不重复累加
+        long inboundMaterial = createMaterial(adminToken, "并发入库材料-" + suffix, "SAND", "吨", 0, null);
+        long weighId = createWeigh(adminToken, inboundMaterial, supplierId, 20, null, null, "京D00001", null);
+        MvcResult inspection = mockMvc.perform(post("/api/m4/inspections")
+                        .header("Authorization", bearer(adminToken))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json(Map.of(
+                                "weighRecordId", weighId,
+                                "conclusion", "PASS",
+                                "items", List.of(Map.of("itemId", itemId, "resultValue", "合格", "qualified", true))
+                        ))))
+                .andExpect(status().isOk())
+                .andReturn();
+        long batchId = readBody(inspection).path("data").path("batchId").asLong();
+        List<Callable<Integer>> inboundTasks = new ArrayList<>();
+        for (int i = 0; i < 6; i++) {
+            inboundTasks.add(() -> mockMvc.perform(post("/api/m4/batches/" + batchId + "/inbound")
+                            .header("Authorization", bearer(adminToken)))
+                    .andReturn().getResponse().getStatus());
+        }
+        List<Integer> inboundStatuses = runConcurrently(inboundTasks);
+        assertThat(inboundStatuses.stream().filter(s -> s == 200).count()).isEqualTo(1);
+        assertThat(inboundStatuses.stream().filter(s -> s == 400).count()).isEqualTo(5);
+        assertStock(adminToken, "并发入库材料-" + suffix, 20.0);
+        MvcResult inboundLedger = mockMvc.perform(get("/api/m4/inventory/ledger")
+                        .param("materialId", String.valueOf(inboundMaterial))
+                        .param("bizType", "INBOUND")
+                        .param("size", "100")
+                        .header("Authorization", bearer(adminToken)))
+                .andExpect(status().isOk())
+                .andReturn();
+        assertThat(readBody(inboundLedger).path("data").path("total").asLong()).isEqualTo(1);
+
+        // 2）同一任务并发倒冲 6 次：仅 1 次成功，库存只扣减一次
+        String bfSuffix = uniqueSuffix();
+        long cementId = createMaterial(adminToken, "水泥-" + bfSuffix, "CEMENT", "吨", 0, null);
+        long sandId = createMaterial(adminToken, "砂-" + bfSuffix, "SAND", "吨", 0, null);
+        long waterId = createMaterial(adminToken, "水-" + bfSuffix, "WATER", "吨", 0, null);
+        createInboundBatch(adminToken, cementId, supplierId, 20, itemId);
+        createInboundBatch(adminToken, sandId, supplierId, 30, itemId);
+        createInboundBatch(adminToken, waterId, supplierId, 10, itemId);
+        long versionId = prepareApprovedRecipe(adminToken, bfSuffix);
+        long lineId = createLine(adminToken, "LINE-M4C-" + bfSuffix);
+        long orderId = prepareConfirmedOrder(adminToken, bfSuffix);
+        long taskId = createTask(adminToken, orderId, lineId, versionId, "2031-07-03");
+
+        List<Callable<Integer>> backflushTasks = new ArrayList<>();
+        for (int i = 0; i < 6; i++) {
+            backflushTasks.add(() -> mockMvc.perform(post("/api/m4/inventory/backflush")
+                            .header("Authorization", bearer(adminToken))
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content(json(Map.of("taskId", taskId, "remark", "并发倒冲"))))
+                    .andReturn().getResponse().getStatus());
+        }
+        List<Integer> backflushStatuses = runConcurrently(backflushTasks);
+        assertThat(backflushStatuses.stream().filter(s -> s == 200).count()).isEqualTo(1);
+        assertThat(backflushStatuses.stream().filter(s -> s == 400).count()).isEqualTo(5);
+        assertStock(adminToken, "水泥-" + bfSuffix, 17.0);
+        assertStock(adminToken, "砂-" + bfSuffix, 22.5);
+        assertStock(adminToken, "水-" + bfSuffix, 8.4);
+        mockMvc.perform(get("/api/m4/inventory/issues").param("taskId", String.valueOf(taskId))
+                        .param("size", "100").header("Authorization", bearer(adminToken)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.total").value(3));
+    }
+
+    @Test
+    void concurrentStocktakeAndIssueStayConsistent() throws Exception {
+        String adminToken = loginAsAdmin();
+        String suffix = uniqueSuffix();
+        long supplierId = createSupplier(adminToken, "SUP-CS-" + suffix, "并发盘点供应商", null);
+        long itemId = createInspectionItem(adminToken, "并发盘点快检-" + suffix, null, null);
+        long materialId = createMaterial(adminToken, "并发盘点材料-" + suffix, "SAND", "吨", 0, null);
+        long batchId = createInboundBatch(adminToken, materialId, supplierId, 10, itemId);
+
+        // 盘点（实盘 5）与领用 3 并发：两者串行执行，库存与流水必须对平
+        List<Callable<Integer>> tasks = List.of(
+                () -> mockMvc.perform(post("/api/m4/stocktakes")
+                                .header("Authorization", bearer(adminToken))
+                                .contentType(MediaType.APPLICATION_JSON)
+                                .content(json(Map.of(
+                                        "batchId", batchId,
+                                        "countedQuantity", 5,
+                                        "stocktakeDate", "2026-12-25",
+                                        "remark", "并发盘点"))))
+                        .andReturn().getResponse().getStatus(),
+                () -> mockMvc.perform(post("/api/m4/inventory/issues")
+                                .header("Authorization", bearer(adminToken))
+                                .contentType(MediaType.APPLICATION_JSON)
+                                .content(json(Map.of("materialId", materialId, "quantity", 3, "remark", "并发领用"))))
+                        .andReturn().getResponse().getStatus()
+        );
+        List<Integer> statuses = runConcurrently(tasks);
+        assertThat(statuses).containsOnly(200);
+
+        MvcResult summary = mockMvc.perform(get("/api/m4/inventory/summary")
+                        .param("keyword", "并发盘点材料-" + suffix)
+                        .header("Authorization", bearer(adminToken)))
+                .andExpect(status().isOk())
+                .andReturn();
+        BigDecimal stock = readBody(summary).path("data").get(0).path("totalQuantity").decimalValue();
+        // 两种合法串行顺序：盘点先 → 5-3=2；领用先 → 盘点覆盖为 5
+        assertThat(stock).isIn(new BigDecimal("2.0"), new BigDecimal("5.0"));
+
+        MvcResult ledger = mockMvc.perform(get("/api/m4/inventory/ledger")
+                        .param("materialId", String.valueOf(materialId))
+                        .param("size", "100")
+                        .header("Authorization", bearer(adminToken)))
+                .andExpect(status().isOk())
+                .andReturn();
+        BigDecimal in = BigDecimal.ZERO;
+        BigDecimal out = BigDecimal.ZERO;
+        for (JsonNode row : readBody(ledger).path("data").path("list")) {
+            if ("IN".equals(row.path("direction").asText())) {
+                in = in.add(row.path("quantity").decimalValue());
+            } else {
+                out = out.add(row.path("quantity").decimalValue());
+            }
+        }
+        assertThat(in.subtract(out)).isEqualByComparingTo(stock);
+
+        MvcResult stocktakes = mockMvc.perform(get("/api/m4/stocktakes")
+                        .param("batchId", String.valueOf(batchId))
+                        .header("Authorization", bearer(adminToken)))
+                .andExpect(status().isOk())
+                .andReturn();
+        JsonNode record = readBody(stocktakes).path("data").path("list").get(0);
+        // 账面数只能是 10（盘点先）或 7（领用先），差异与最终库存一致
+        assertThat(record.path("bookQuantity").decimalValue()).isIn(new BigDecimal("10.0"), new BigDecimal("7.0"));
+        assertThat(record.path("bookQuantity").decimalValue()
+                .add(record.path("diffQuantity").decimalValue())).isEqualByComparingTo("5.0");
     }
 
     @Test
@@ -513,6 +717,37 @@ class M4IntegrationTest extends AbstractIntegrationTest {
     }
 
     // ---------- helpers ----------
+
+    /**
+     * 使用 CountDownLatch 让多个请求尽量同时发起，返回每个请求的 HTTP 状态码。
+     */
+    private List<Integer> runConcurrently(List<Callable<Integer>> tasks) throws Exception {
+        int count = tasks.size();
+        ExecutorService pool = Executors.newFixedThreadPool(count);
+        CountDownLatch ready = new CountDownLatch(count);
+        CountDownLatch start = new CountDownLatch(1);
+        List<Future<Integer>> futures = new ArrayList<>();
+        try {
+            for (Callable<Integer> task : tasks) {
+                futures.add(pool.submit(() -> {
+                    ready.countDown();
+                    if (!start.await(10, TimeUnit.SECONDS)) {
+                        throw new IllegalStateException("并发任务等待启动超时");
+                    }
+                    return task.call();
+                }));
+            }
+            assertThat(ready.await(10, TimeUnit.SECONDS)).isTrue();
+            start.countDown();
+            List<Integer> statuses = new ArrayList<>();
+            for (Future<Integer> future : futures) {
+                statuses.add(future.get(30, TimeUnit.SECONDS));
+            }
+            return statuses;
+        } finally {
+            pool.shutdownNow();
+        }
+    }
 
     private Map<String, Object> supplierPayload(String code, String name, Long siteId) {
         Map<String, Object> payload = new HashMap<>();

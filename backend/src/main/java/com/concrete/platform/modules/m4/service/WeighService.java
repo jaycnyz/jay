@@ -29,6 +29,7 @@ import com.concrete.platform.modules.m4.repository.InspectionResultRepository;
 import com.concrete.platform.modules.m4.repository.InventoryStockRepository;
 import com.concrete.platform.modules.m4.repository.MaterialArchiveRepository;
 import com.concrete.platform.modules.m4.repository.MaterialBatchRepository;
+import com.concrete.platform.modules.m4.repository.MaterialReturnRepository;
 import com.concrete.platform.modules.m4.repository.PurchaseOrderRepository;
 import com.concrete.platform.modules.m4.repository.SupplierRepository;
 import com.concrete.platform.modules.m4.repository.WeighRecordRepository;
@@ -66,6 +67,7 @@ public class WeighService {
     private final SupplierRepository supplierRepository;
     private final PurchaseOrderRepository purchaseOrderRepository;
     private final InventoryStockRepository stockRepository;
+    private final MaterialReturnRepository returnRepository;
     private final PurchaseService purchaseService;
     private final StockService stockService;
     private final M4ScopeService scopeService;
@@ -79,6 +81,7 @@ public class WeighService {
                         SupplierRepository supplierRepository,
                         PurchaseOrderRepository purchaseOrderRepository,
                         InventoryStockRepository stockRepository,
+                        MaterialReturnRepository returnRepository,
                         PurchaseService purchaseService,
                         StockService stockService,
                         M4ScopeService scopeService) {
@@ -91,6 +94,7 @@ public class WeighService {
         this.supplierRepository = supplierRepository;
         this.purchaseOrderRepository = purchaseOrderRepository;
         this.stockRepository = stockRepository;
+        this.returnRepository = returnRepository;
         this.purchaseService = purchaseService;
         this.stockService = stockService;
         this.scopeService = scopeService;
@@ -422,7 +426,8 @@ public class WeighService {
     @Transactional
     public BatchVo inbound(Long batchId) {
         LoginUser current = scopeService.current();
-        MaterialBatch batch = stockService.requireBatch(batchId, current);
+        // 悲观写锁锁定批次行，防止并发重复入库
+        MaterialBatch batch = stockService.requireBatchForUpdate(batchId, current);
         if ("IN_STOCK".equals(batch.getStatus())) {
             throw BizException.badRequest("批次已入库");
         }
@@ -492,9 +497,11 @@ public class WeighService {
                         batches.stream().map(MaterialBatch::getSupplierId).filter(Objects::nonNull).distinct().toList())
                 .stream().collect(Collectors.toMap(Supplier::getId, Function.identity()));
         Map<Long, BigDecimal> stockMap = new HashMap<>();
+        Map<Long, BigDecimal> returnedMap = new HashMap<>();
         for (MaterialBatch batch : batches) {
             stockRepository.findByBatchId(batch.getId())
                     .ifPresent(s -> stockMap.put(batch.getId(), s.getQuantity()));
+            returnedMap.put(batch.getId(), returnRepository.sumQuantityByBatch(batch.getTenantId(), batch.getId()));
         }
         return batches.stream().map(b -> {
             MaterialArchive material = materialMap.get(b.getMaterialId());
@@ -504,7 +511,8 @@ public class WeighService {
                     b.getSupplierId(), supplier == null ? null : supplier.getName(), b.getWeighRecordId(),
                     b.getPurchaseOrderId(), b.getNetWeight(), b.getMoistureContent(), b.getInspectionConclusion(),
                     b.getInspectionId(), b.getStatus(), b.getInboundTime(), b.getRemark(), b.getCreatedAt(),
-                    stockMap.getOrDefault(b.getId(), BigDecimal.ZERO));
+                    stockMap.getOrDefault(b.getId(), BigDecimal.ZERO),
+                    returnedMap.getOrDefault(b.getId(), BigDecimal.ZERO));
         }).toList();
     }
 

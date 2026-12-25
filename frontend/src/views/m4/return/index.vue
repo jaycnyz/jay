@@ -53,7 +53,7 @@
         <el-form-item label="退货批次" prop="batchId">
           <el-select v-model="form.batchId" filterable placeholder="请选择检验不合格或已入库批次" style="width: 100%" @change="onBatchChange">
             <el-option v-for="b in returnableBatches" :key="b.id"
-              :label="`${b.batchNo} · ${b.materialName || ''} · ${batchStatusLabel(b.status)} · 净重 ${b.netWeight}${b.materialUnit || ''}`"
+              :label="`${b.batchNo} · ${b.materialName || ''} · ${batchStatusLabel(b.status)} · 可退 ${remainingReturnable(b)}${b.materialUnit || ''}`"
               :value="b.id" />
           </el-select>
         </el-form-item>
@@ -62,12 +62,13 @@
             <el-descriptions-item label="状态">{{ batchStatusLabel(selectedBatch.status) }}</el-descriptions-item>
             <el-descriptions-item label="供应商">{{ selectedBatch.supplierName || '-' }}</el-descriptions-item>
             <el-descriptions-item label="净重">{{ selectedBatch.netWeight }} {{ selectedBatch.materialUnit || '' }}</el-descriptions-item>
-            <el-descriptions-item label="可退库存">{{ selectedBatch.status === 'REJECTED' ? selectedBatch.netWeight : (selectedBatch.stockQuantity ?? 0) }}</el-descriptions-item>
+            <el-descriptions-item label="已退数量">{{ selectedBatch.returnedQuantity ?? 0 }} {{ selectedBatch.materialUnit || '' }}</el-descriptions-item>
+            <el-descriptions-item label="可退数量">{{ remainingReturnable(selectedBatch) }} {{ selectedBatch.materialUnit || '' }}</el-descriptions-item>
           </el-descriptions>
         </el-form-item>
         <el-form-item label="退货数量" prop="quantity">
           <el-input-number v-model="form.quantity" :min="0.001" :precision="3" style="width: 100%" />
-          <span class="form-tip">不合格批次默认按净重；已入库批次默认按当前库存，可部分退货</span>
+          <span class="form-tip">不合格批次按剩余可退数量（净重-已退数量）继续退货；已入库批次按当前库存，可部分退货</span>
         </el-form-item>
         <el-form-item label="退货原因" prop="reason">
           <el-input v-model="form.reason" type="textarea" :rows="2" placeholder="如 检验不合格 / 质量异议" />
@@ -169,10 +170,17 @@ const rules: FormRules = {
 }
 const selectedBatch = computed(() => returnableBatches.value.find((b) => b.id === form.batchId))
 
+function remainingReturnable(batch: BatchItem): number {
+  if (batch.status === 'REJECTED') {
+    return Math.max(Number(batch.netWeight || 0) - Number(batch.returnedQuantity || 0), 0)
+  }
+  return Number(batch.stockQuantity || 0)
+}
+
 function onBatchChange() {
   const batch = selectedBatch.value
   if (!batch) return
-  form.quantity = batch.status === 'REJECTED' ? batch.netWeight : (batch.stockQuantity ?? 0)
+  form.quantity = remainingReturnable(batch)
 }
 
 async function openCreate() {

@@ -236,6 +236,7 @@ export interface BatchItem {
   remark?: string
   createdAt?: string
   stockQuantity?: number
+  returnedQuantity?: number
 }
 
 // ---------- 库存、领用与倒冲 ----------

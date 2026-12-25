@@ -179,7 +179,8 @@ public final class WeighDtos {
             Instant inboundTime,
             String remark,
             Instant createdAt,
-            BigDecimal stockQuantity
+            BigDecimal stockQuantity,
+            BigDecimal returnedQuantity
     ) {
     }
 }
