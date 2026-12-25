@@ -1,0 +1,154 @@
+混凝土智力工厂平台 · 每日代码审查问题清单
+审查日期：2026-12-25
+仓库：jay（https://github.com/jaycnyz/jay.git）
+审查方式：只读源码审查（未修改任何业务代码）
+检查环境：Linux 沙箱；环境未安装 JDK/javac/Maven，无法执行后端 `mvn test`，后端结论基于源码静态核对；前端已执行 `npm ci --offline` + `npm run build`，`vue-tsc --noEmit` 与 Vite 构建均通过。
+
+====================================================================
+一、Git 状态与审查范围
+====================================================================
+- 已拉取全部分支（含远程分支）。master 仍为 2018 年初始提交 e97070b，无变化；其历史问题已在 12-18、12-24 审查中报告，本次不重复。
+- 上次审查（2026-12-24）之后的新提交：
+  1. 5b498ae（2026-12-24 22:44:54 +0800，feature/m0-foundation，父提交 a418e14）
+     `feat: update workspace`，69 个文件，+9204/-22。
+     主要内容：M4 原材料与库存 P0 全量实现（后端 controller/dto/entity/repository/service、V9 迁移、M4IntegrationTest、前端 6 个页面与 api/m4.ts）、M2 任务单绑定 M3 配方版本（recipeVersionId）、M3 配方版本选项接口、OrgDictIntegrationTest 稳定性调整、README/技术方案更新。
+  2. 81aef91（2026-12-24 23:12:46 +0800，trae/agent-b07d5754c2566cca，父提交 e97070b）
+     仅在仓库根目录新增 `今日代码检查报告_2026-12-24.txt`（106 行审查报告文本），无产品代码。
+- 其他远程分支（ci/github-actions-pipeline、review/2026-12-20、各 trae/agent-* 分支）最新提交均早于 12-24，无新增提交。
+- yz 仓库当前无读取权限，不在本次检查范围内。
+
+====================================================================
+二、问题清单
+====================================================================
+
+【高-01】检验不合格（REJECTED）批次部分退货时，批次与过磅单被直接置为 RETURNED，剩余数量无法再退
+严重级别：高
+文件/位置：
+  - backend/src/main/java/com/concrete/platform/modules/m4/service/StockService.java:525-535（returnBatch 的 REJECTED 分支）
+  - 同步影响 markWeighReturned：StockService.java:601-609
+问题说明：
+  设计口径（docs/技术方案-v0.1.md §14.3 第 4 条）为「REJECTED（未入库）批次退货不扣库存，数量不超过批次净重，全部退货后批次/过磅单置 RETURNED」。
+  实际代码只要发生一次退货（允许 qty < netWeight），就无条件执行 `batch.setStatus("RETURNED")` 并 `markWeighReturned(...)`。例如批次净重 30、先退 10，剩余 20 尚未处理，但批次和磅单已变为「已退货」，再次退货会被第 505 行「批次已退货」直接拒绝，剩余 20 既不能继续退货也无法在状态上体现，造成业务数据与实物不一致。
+  同时当前实现未累计历史退货数量：若按设计允许部分退货且保持 REJECTED，必须校验「累计退货数量 ≤ 批次净重」。
+修改建议：
+  1) 退货前查询该批次历史 `biz_material_return` 数量合计（或增加 `returned_quantity` 字段），计算可退余量；校验本次 qty 不超过余量。
+  2) 仅当累计退货数量等于批次净重（或明确允许的核销口径）时，才将批次与磅单置为 RETURNED；否则保持 REJECTED。
+  3) 增加「不合格批次分两次部分退货，第一次后仍为 REJECTED、第二次累计达净重后才 RETURNED」的集成测试。
+
+【高-02】库存扣减/入库/倒冲缺少并发控制，并发请求会造成库存与流水、倒冲记录不一致
+严重级别：高
+文件/位置：
+  - backend/src/main/java/com/concrete/platform/modules/m4/service/StockService.java:618-662（consume 先查可用量再逐批 read-modify-write）
+  - backend/src/main/java/com/concrete/platform/modules/m4/service/StockService.java:129-150（receiveInbound 读库存再加净重）
+  - backend/src/main/java/com/concrete/platform/modules/m4/service/StockService.java:422-456（stocktake 先读账面再覆盖为实盘）
+  - backend/src/main/java/com/concrete/platform/modules/m4/service/StockService.java:298-379（backflush 先 existsBy 判重，再写入多条领用/扣库存）
+  - backend/src/main/java/com/concrete/platform/modules/m4/service/WeighService.java:423-456（inbound 先判状态再改 IN_STOCK 并入库）
+问题说明：
+  InventoryStock 实体及 tally 表均无 @Version、无悲观锁、无原子 UPDATE 条件，批次/任务状态流转也没有行锁。
+  典型并发场景：
+  1) 库存 10，同一时刻两个手工领用各领 8：两个事务都读到 10、都判断可用量充足、都写回 2，并各自写 OUT 8 流水，最终库存 2、流水出库合计 16，账实直接不平。
+  2) 同一 PENDING_INBOUND 批次被并发调用两次入库：两个请求都通过状态判断，receiveInbound 两次累加，库存和 INBOUND 流水翻倍。
+  3) 同一任务被并发调用两次倒冲：existsByTenantIdAndTaskIdAndIssueType 均返回 false，生成两套领用记录并重复扣减库存。
+  4) 盘点与领用/入库并发时，盘点用旧账面 book 覆盖新库存，导致库存回退。
+修改建议：
+  1) 对库存行加悲观锁（repository 增加 `@Lock(PESSIMISTIC_WRITE)` 查询）或使用条件原子更新：`UPDATE biz_inventory_stock SET quantity = quantity - :q WHERE id = :id AND quantity >= :q`，按影响行数判断成功；也可给 InventoryStock 增加 @Version 并配合重试。
+  2) inbound/backflush 对批次或任务行加悲观锁（或数据库唯一约束：如为 BACKFLUSH 增加任务级唯一约束/状态标记表），保证状态判断与写入原子化。
+  3) 补并发集成测试（或至少验证条件更新逻辑）。
+
+【中-01】取消已下单采购订单时未同步取消关联的待预约到货（产生孤儿预约）
+严重级别：中
+文件/位置：
+  - backend/src/main/java/com/concrete/platform/modules/m4/service/PurchaseService.java:158-168（cancel）
+  - 关联：PurchaseService.java:216-241（CONFIRMED 订单可创建 PLANNED 预约）、266-277（过磅推进状态）
+问题说明：
+  已下单（CONFIRMED）的采购单允许创建 PLANNED 到货预约，且已下单订单也允许取消。取消订单时仅把订单置为 CANCELLED，未处理其下 PLANNED 预约：
+  - 预约仍显示为待预约到货（PLANNED），但对应采购单已是 CANCELLED；
+  - 后续用过磅单关联该预约会因采购单状态校验失败（WeighService.createWeigh 中「采购订单状态不允许过磅」），预约实际不可用，只能人工再取消。
+修改建议：
+  取消订单时同步将该订单下所有 PLANNED 预约置为 CANCELLED；或存在 PLANNED 预约时阻止取消并提示先取消预约。补充对应集成测试。
+
+【中-02】任务单绑定及倒冲未校验 M3 配方版本状态，草稿/待审/已失效版本可驱动倒冲
+严重级别：中
+文件/位置：
+  - backend/src/main/java/com/concrete/platform/modules/m2/service/TaskService.java:252-266（resolveRecipeVersionId 仅校验版本存在、配方与订单同站点、可访问）
+  - backend/src/main/java/com/concrete/platform/modules/m3/service/RecipeService.java:143-159（versionOptions 返回租户下全部状态版本）
+  - backend/src/main/java/com/concrete/platform/modules/m4/service/StockService.java:313-320（backflush 未校验版本状态）
+  - frontend/src/views/m2/task/index.vue（提示「绑定 M3 生效版本后，可按任务方量执行原材料倒冲」，但选项未展示/限制状态）
+问题说明：
+  前端文案与业务语义要求绑定「生效版本」，但 M3 版本选项接口返回 DRAFT/PENDING_REVIEW/EFFECTIVE/EXPIRED 全部版本，M2 绑定接口和 M4 倒冲接口都不校验版本状态。用户可以给任务绑定草稿、待审甚至已失效的配方版本，并据此执行倒冲扣减原材料库存，存在按未生效配方错扣库存的风险。
+修改建议：
+  1) 任务绑定接口与倒冲接口校验 `version.status == EFFECTIVE`（如业务确需保留历史版本快照，应在接口/页面明确允许规则并展示版本状态与失效提示）。
+  2) `/api/m3/recipe-versions/options` 默认仅返回 EFFECTIVE（或提供 status 参数并在选项标签中显示状态）。
+  3) 增加「绑定草稿/失效版本被拒绝」集成测试。
+
+【中-03】材料档案允许在有库存/已被引用时修改材料名称与计量单位，破坏库存口径与倒冲匹配
+严重级别：中
+文件/位置：
+  - backend/src/main/java/com/concrete/platform/modules/m4/service/ArchiveService.java:202-220（updateMaterial 直接覆盖 materialName、unit）
+  - 关联：StockService.java:332-334（倒冲按租户+站点+材料名称匹配档案）、StockService.java:760-771（倒冲按 unit 做 kg/吨换算）
+问题说明：
+  M4 库存与流水仅存数量、不带单位换算，倒冲又按材料名称与 M3 配方明细匹配：
+  - 将已入库材料的名称从「水泥」改为「水泥（新）」，历史库存仍在原 materialId 下，但后续倒冲按 M3 配方名称「水泥」查不到档案，报「材料档案未维护，无法倒冲」；
+  - 将计量单位从「吨」改为「kg」，既有库存数量仍按原吨数值存储，但汇总展示和后续倒冲换算会按新单位解释，造成数量口径错乱。
+修改建议：
+  1) 已有库存/流水/领用记录（或已被 M3 配方引用）的材料禁止修改名称与计量单位；如确需变更，走新建材料档案 + 库存调整流程。
+  2) 若允许修改，需同步迁移历史数据并明确换算规则，同时前端提示影响范围。
+
+【中-04】磅单照片地址 photoUrl 未校验协议，前端直接作为链接 href 渲染，存在存储型脚本/钓鱼风险
+严重级别：中
+文件/位置：
+  - backend/src/main/java/com/concrete/platform/modules/m4/dto/WeighDtos.java:72-73（photoUrl 仅 @Size(max=500)）
+  - backend/src/main/java/com/concrete/platform/modules/m4/service/WeighService.java:277（仅 trimToNull 后入库）
+  - frontend/src/views/m4/weigh/index.vue:35-39（`<el-link :href="row.photoUrl" target="_blank">查看</el-link>`）
+问题说明：
+  拥有 `m4:weigh:create` 权限的用户可写入任意字符串作为磅单照片地址，服务端未限制协议，前端也未做白名单校验即绑定为 `<a href>`。若写入 `javascript:...` 或 `data:text/html,...` 等地址，其他用户点击「查看」时可能触发脚本执行、钓鱼页面或打开异常地址；结合可读写的同源 Cookie/CSRF 令牌，存在会话内越权操作风险。
+修改建议：
+  1) 后端校验 photoUrl 必须为 `http://` 或 `https://` 开头的合法 URL（或仅允许受控上传返回的相对路径），不合规返回 400。
+  2) 前端渲染前做协议白名单校验，并补充 `rel="noopener noreferrer"`；或改为后端受控的文件访问接口，不直接透传外部链接。
+
+【低-01】检验不合格后过磅单状态仍为 WEIGHED，页面仍展示「进厂检验」按钮
+严重级别：低
+文件/位置：
+  - backend/src/main/java/com/concrete/platform/modules/m4/service/WeighService.java:348-386（FAIL 时仅创建 REJECTED 批次，未更新 weighRecord 状态）
+  - frontend/src/views/m4/weigh/index.vue:49（按 row.status === 'WEIGHED' 显示进厂检验按钮）
+问题说明：
+  检验结论 FAIL 后，过磅单仍保持 WEIGHED，状态标签显示「已过磅」，操作列仍保留「进厂检验」按钮；再次点击会被后端第 297 行以「该磅单已检验/已入库/已退货，不能重复检验」拒绝，用户体验与状态语义不一致。
+修改建议：
+  为过磅单增加「已检验/不合格」状态或返回是否已生成批次的字段，前端据此隐藏按钮；或 FAIL 时同步更新过磅单状态（需同步扩展 V9 check 约束/后续迁移，注意不要修改已应用的 V9 脚本）。
+
+【低-02】数值字段缺少精度约束，与数据库 NUMERIC(14,3) 口径可能不一致
+严重级别：低
+文件/位置：
+  - backend/src/main/java/com/concrete/platform/modules/m4/dto/InventoryDtos.java、PurchaseDtos.java、WeighDtos.java、ArchiveDtos.java 中所有 BigDecimal 字段（仅 @DecimalMin/DecimalMax）
+问题说明：
+  前端输入框虽限制 3 位小数，但接口层未限制 scale；传入 8.12345 等值会在数据库落库时被四舍五入，而服务内响应/差异计算可能按未舍入值返回。多批次拆分出库时各行分别舍入，可能导致库存余额与流水合计出现 0.001 级别偏差；超大数值则会触发数据库异常而返回 500。
+修改建议：
+  对数量/重量/单价等字段增加 `@Digits(integer = 11, fraction = 3)`（单价按列定义 NUMERIC(14,2) 相应限制），或在服务入口统一 setScale(3, RoundingMode.HALF_UP)。
+
+【低-03】新增选项接口未配置 @PreAuthorize，任意登录用户可查询基础档案选项
+严重级别：低
+文件/位置：
+  - backend/src/main/java/com/concrete/platform/modules/m4/controller/ArchiveController.java:46-49、77-80
+  - backend/src/main/java/com/concrete/platform/modules/m3/controller/RecipeVersionController.java:30-33
+问题说明：
+  接口返回数据已按站点范围过滤，未造成跨站泄漏；但未配置任何权限点，拥有任意低权限账号的用户即使没有 M4/M3 查看权限，也可枚举本站供应商、材料档案与配方版本选项。该写法与既有模块 `/options` 一致，属于既有模式的延续，但建议统一收口。
+修改建议：
+  为选项接口补充与列表一致的 `hasAnyAuthority(...)`（并覆盖实际使用场景涉及的角色权限），或制定统一的「登录即可读的选项接口」规范并评估数据敏感度。
+
+【低-04】README Git 状态未更新，及少量死代码/规范问题
+严重级别：低
+文件/位置：
+  - README.md:260-263（仍写 HEAD a418e14、M4 改动未提交未推送，与实际已推送的 5b498ae 不一致）
+  - backend/src/main/java/com/concrete/platform/modules/m4/service/StockService.java:65（未使用 import java.util.LinkedHashMap）、715-717（无调用方的 `materialMap(List<Stocktake>, boolean unused)` 死方法）
+  - backend/src/main/java/com/concrete/platform/modules/m3/controller/RecipeVersionController.java:31（使用全限定名 java.util.List 而非 import）
+  - backend/src/test/java/com/concrete/platform/M4IntegrationTest.java:261-263（一次无任何断言/用途的 GET /api/m4/batches 调用）
+  - 分支 trae/agent-b07d5754c2566cca 的 81aef91 在仓库根目录提交了 `今日代码检查报告_2026-12-24.txt`，该文件为审查产物而非产品代码，建议不要合并到 feature/master。
+修改建议：
+  更新 README「Git 状态」为实际 HEAD 与已推送状态；清理未使用 import 与死方法、统一 import 风格；移除无意义测试调用；将审查报告类文件放到约定目录/分支并避免混入产品分支。
+
+====================================================================
+三、验证说明
+====================================================================
+- 后端：当前环境无 JDK/Maven，未执行 `mvn -B -o test`，上述后端问题均基于 5b498ae 源码静态审查；README 记录的 56 个测试通过为提交方声明，需在具备 JDK 的环境复验。
+- 前端：已执行 `npm ci --offline` 与 `npm run build`，`vue-tsc --noEmit` 与 `vite build` 均成功（仅 Element Plus 包体积提示）。
+- 未覆盖：yz 仓库无读取权限；Docker 环境未验证。
