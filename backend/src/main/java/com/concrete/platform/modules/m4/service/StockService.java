@@ -62,7 +62,6 @@ import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -265,7 +264,7 @@ public class StockService {
     public IssueVo manualIssue(IssueCreateRequest request) {
         LoginUser current = scopeService.current();
         MaterialArchive material = requireMaterial(request.materialId(), current);
-        BigDecimal quantity = request.quantity();
+        BigDecimal quantity = normalizeQuantity(request.quantity());
         if (quantity == null || quantity.compareTo(BigDecimal.ZERO) <= 0) {
             throw BizException.badRequest("领用数量必须大于 0");
         }
@@ -337,9 +336,9 @@ public class StockService {
                 throw BizException.badRequest("材料档案已停用，无法倒冲：" + material.getMaterialName());
             }
             BigDecimal kg = item.getTheoreticalDosage().multiply(task.getVolume());
-            BigDecimal theoretical = kgToArchiveUnit(kg, material.getUnit());
-            BigDecimal actual = overrides.containsKey(item.getMaterialName())
-                    ? overrides.get(item.getMaterialName()) : theoretical;
+            BigDecimal theoretical = normalizeQuantity(kgToArchiveUnit(kg, material.getUnit()));
+            BigDecimal actual = normalizeQuantity(overrides.containsKey(item.getMaterialName())
+                    ? overrides.get(item.getMaterialName()) : theoretical);
             if (actual == null || actual.compareTo(BigDecimal.ZERO) < 0) {
                 throw BizException.badRequest("材料[" + item.getMaterialName() + "]实际用量不能为负数");
             }
@@ -415,11 +414,12 @@ public class StockService {
         if (!"IN_STOCK".equals(batch.getStatus())) {
             throw BizException.badRequest("仅已入库批次可登记损耗");
         }
-        if (request.quantity() == null || request.quantity().compareTo(BigDecimal.ZERO) <= 0) {
+        BigDecimal quantity = normalizeQuantity(request.quantity());
+        if (quantity == null || quantity.compareTo(BigDecimal.ZERO) <= 0) {
             throw BizException.badRequest("损耗数量必须大于 0");
         }
         Instant occurredAt = request.occurredAt() == null ? Instant.now() : request.occurredAt();
-        consume(batch.getSiteId(), batch.getMaterialId(), batch.getId(), request.quantity(), "LOSS", "LOSS",
+        consume(batch.getSiteId(), batch.getMaterialId(), batch.getId(), quantity, "LOSS", "LOSS",
                 null, generateNo("LOSS-", ledgerRepository::existsByTenantIdAndReferenceNo), occurredAt,
                 trimToNull(request.reason()), current);
     }
@@ -432,10 +432,11 @@ public class StockService {
             throw BizException.badRequest("仅已入库批次可盘点");
         }
         // 锁定库存行后再读取账面数，避免与出库/其他盘点并发导致覆盖或账实不一致
-        InventoryStock stock = stockRepository.findByBatchIdForUpdate(batch.getId())
+        InventoryStock stock = stockRepository
+                .findByBatchIdForUpdate(batch.getTenantId(), batch.getSiteId(), batch.getId())
                 .orElseThrow(() -> BizException.badRequest("批次库存记录不存在"));
-        BigDecimal book = safe(stock.getQuantity());
-        BigDecimal counted = request.countedQuantity();
+        BigDecimal book = normalizeQuantity(safe(stock.getQuantity()));
+        BigDecimal counted = normalizeQuantity(request.countedQuantity());
         if (counted == null || counted.compareTo(BigDecimal.ZERO) < 0) {
             throw BizException.badRequest("实盘数量不能为负数");
         }
@@ -514,7 +515,8 @@ public class StockService {
         if ("PENDING_INBOUND".equals(batch.getStatus())) {
             throw BizException.badRequest("待入库批次不可退货，请先入库或等待检验结论");
         }
-        BigDecimal quantity = request.quantity();
+        // 退货数量按 NUMERIC(14,3) 归一化，避免数据库四舍五入后与内存比较口径不一致
+        BigDecimal quantity = normalizeQuantity(request.quantity());
         Instant returnTime = request.returnTime() == null ? Instant.now() : request.returnTime();
         MaterialReturn materialReturn = new MaterialReturn();
         materialReturn.setTenantId(scopeService.tenantId());
@@ -529,8 +531,9 @@ public class StockService {
         materialReturn.setCreatedBy(current.getId());
         materialReturn.setUpdatedBy(current.getId());
         if ("REJECTED".equals(batch.getStatus())) {
-            BigDecimal netWeight = safe(batch.getNetWeight());
-            BigDecimal alreadyReturned = safe(returnRepository.sumQuantityByBatch(batch.getTenantId(), batch.getId()));
+            BigDecimal netWeight = normalizeQuantity(safe(batch.getNetWeight()));
+            BigDecimal alreadyReturned = normalizeQuantity(
+                    safe(returnRepository.sumQuantityByBatch(batch.getTenantId(), batch.getId())));
             BigDecimal remaining = netWeight.subtract(alreadyReturned);
             if (remaining.compareTo(BigDecimal.ZERO) <= 0) {
                 throw BizException.badRequest("批次已全部退货");
@@ -550,9 +553,10 @@ public class StockService {
                 markWeighReturned(batch, current);
             }
         } else {
-            InventoryStock stock = stockRepository.findByBatchIdForUpdate(batch.getId())
+            InventoryStock stock = stockRepository
+                    .findByBatchIdForUpdate(batch.getTenantId(), batch.getSiteId(), batch.getId())
                     .orElseThrow(() -> BizException.badRequest("批次库存不存在"));
-            BigDecimal available = safe(stock.getQuantity());
+            BigDecimal available = normalizeQuantity(safe(stock.getQuantity()));
             BigDecimal qty = quantity == null ? available : quantity;
             if (qty.compareTo(BigDecimal.ZERO) <= 0) {
                 throw BizException.badRequest("批次无可用库存，退货数量必须大于 0");
@@ -565,7 +569,8 @@ public class StockService {
             consume(batch.getSiteId(), batch.getMaterialId(), batch.getId(), qty, "RETURN", "RETURN",
                     materialReturn.getId(), materialReturn.getReturnNo(), returnTime,
                     trimToNull(request.reason()), current);
-            InventoryStock after = stockRepository.findByBatchIdForUpdate(batch.getId()).orElse(stock);
+            InventoryStock after = stockRepository
+                    .findByBatchIdForUpdate(batch.getTenantId(), batch.getSiteId(), batch.getId()).orElse(stock);
             if (safe(after.getQuantity()).compareTo(BigDecimal.ZERO) == 0) {
                 batch.setStatus("RETURNED");
                 batch.setUpdatedBy(current.getId());
@@ -644,6 +649,7 @@ public class StockService {
     private List<BatchAllocation> consume(Long siteId, Long materialId, Long preferredBatchId, BigDecimal quantity,
                                           String bizType, String referenceType, Long referenceId, String referenceNo,
                                           Instant occurredAt, String remark, LoginUser current) {
+        quantity = normalizeQuantity(quantity);
         if (quantity == null || quantity.compareTo(BigDecimal.ZERO) <= 0) {
             throw BizException.badRequest("出库数量必须大于 0");
         }
@@ -740,10 +746,6 @@ public class StockService {
                 .collect(Collectors.toMap(MaterialArchive::getId, Function.identity()));
     }
 
-    private Map<Long, MaterialArchive> materialMap(List<Stocktake> stocktakes, boolean unused) {
-        return materialMap(stocktakes);
-    }
-
     private StocktakeVo toStocktakeVo(Stocktake s, Map<Long, MaterialArchive> materialMap) {
         MaterialArchive material = materialMap.get(s.getMaterialId());
         return new StocktakeVo(s.getId(), s.getSiteId(), s.getStocktakeNo(), s.getBatchId(), s.getBatchNo(),
@@ -822,6 +824,14 @@ public class StockService {
             }
         }
         throw new IllegalStateException("生成领用单号失败，请重试");
+    }
+
+    /**
+     * 按数据库 NUMERIC(14,3) 精度归一化数量（四舍五入保留 3 位小数），
+     * 保证内存比较、流水与持久化值一致。
+     */
+    private BigDecimal normalizeQuantity(BigDecimal value) {
+        return value == null ? null : value.setScale(3, RoundingMode.HALF_UP);
     }
 
     private BigDecimal safe(BigDecimal value) {

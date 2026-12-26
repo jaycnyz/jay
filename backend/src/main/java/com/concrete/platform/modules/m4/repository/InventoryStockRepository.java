@@ -7,16 +7,14 @@ import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
+import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
 
 public interface InventoryStockRepository extends JpaRepository<InventoryStock, Long> {
-    Optional<InventoryStock> findByTenantIdAndSiteIdAndMaterialIdAndBatchId(Long tenantId, Long siteId,
-                                                                             Long materialId, Long batchId);
     List<InventoryStock> findByTenantIdAndSiteIdAndMaterialIdOrderByBatchIdAsc(Long tenantId, Long siteId,
                                                                               Long materialId);
-    List<InventoryStock> findByTenantIdAndSiteIdOrderByMaterialIdAscBatchIdAsc(Long tenantId, Long siteId);
-    Optional<InventoryStock> findByBatchId(Long batchId);
+    List<InventoryStock> findByBatchIdIn(Collection<Long> batchIds);
 
     /**
      * 悲观写锁查询批次库存：用于出库/入库/盘点/退货等库存变更，防止并发超扣与覆盖。
@@ -37,9 +35,11 @@ public interface InventoryStockRepository extends JpaRepository<InventoryStock, 
                                                  @Param("materialId") Long materialId);
 
     /**
-     * 悲观写锁查询批次库存（盘点/退货使用）。
+     * 悲观写锁查询批次库存（盘点/退货使用），按租户与站点过滤，与其它锁查询口径一致。
      */
     @Lock(LockModeType.PESSIMISTIC_WRITE)
-    @Query("select s from InventoryStock s where s.batchId = :batchId")
-    Optional<InventoryStock> findByBatchIdForUpdate(@Param("batchId") Long batchId);
+    @Query("select s from InventoryStock s where s.tenantId = :tenantId and s.siteId = :siteId "
+            + "and s.batchId = :batchId")
+    Optional<InventoryStock> findByBatchIdForUpdate(@Param("tenantId") Long tenantId, @Param("siteId") Long siteId,
+                                                    @Param("batchId") Long batchId);
 }

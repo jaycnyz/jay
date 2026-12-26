@@ -340,7 +340,9 @@ function recipeVersionLabel(row: TaskItem): string {
 
 async function loadRecipeVersionOptions() {
   try {
-    recipeVersionOptions.value = await fetchRecipeVersionOptions()
+    // 仅允许任务绑定已生效（EFFECTIVE）的配方版本，与后端校验保持一致
+    const options = await fetchRecipeVersionOptions()
+    recipeVersionOptions.value = options.filter((v) => v.status === 'EFFECTIVE')
   } catch {
     recipeVersionOptions.value = []
   }

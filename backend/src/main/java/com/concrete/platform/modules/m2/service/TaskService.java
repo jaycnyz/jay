@@ -20,6 +20,7 @@ import com.concrete.platform.modules.m3.entity.MixRecipe;
 import com.concrete.platform.modules.m3.entity.MixRecipeVersion;
 import com.concrete.platform.modules.m3.repository.MixRecipeRepository;
 import com.concrete.platform.modules.m3.repository.MixRecipeVersionRepository;
+import com.concrete.platform.modules.m3.service.M3Constants;
 import com.concrete.platform.modules.m3.service.M3ScopeService;
 import com.concrete.platform.modules.system.SystemConstants;
 import jakarta.persistence.criteria.Predicate;
@@ -256,6 +257,9 @@ public class TaskService {
         long tenantId = scopeService.tenantId();
         MixRecipeVersion version = recipeVersionRepository.findByIdAndTenantId(recipeVersionId, tenantId)
                 .orElseThrow(() -> BizException.notFound("配方版本不存在"));
+        if (!M3Constants.VERSION_EFFECTIVE.equals(version.getStatus())) {
+            throw BizException.badRequest("仅已生效（EFFECTIVE）的配方版本可绑定任务单");
+        }
         MixRecipe recipe = recipeRepository.findByIdAndTenantId(version.getRecipeId(), tenantId)
                 .orElseThrow(() -> BizException.notFound("配方不存在"));
         if (!recipe.getSiteId().equals(order.getSiteId())) {

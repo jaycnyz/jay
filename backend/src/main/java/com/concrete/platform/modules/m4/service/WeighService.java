@@ -44,10 +44,11 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
 
 import java.math.BigDecimal;
+import java.net.URI;
+import java.net.URISyntaxException;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Comparator;
-import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -278,7 +279,7 @@ public class WeighService {
         record.setTareWeight(tare);
         record.setNetWeight(net);
         record.setWeighedAt(request.weighedAt());
-        record.setPhotoUrl(trimToNull(request.photoUrl()));
+        record.setPhotoUrl(validatePhotoUrl(request.photoUrl()));
         record.setSource("MANUAL");
         record.setStatus("WEIGHED");
         record.setRemark(trimToNull(request.remark()));
@@ -496,13 +497,14 @@ public class WeighService {
         Map<Long, Supplier> supplierMap = supplierRepository.findAllById(
                         batches.stream().map(MaterialBatch::getSupplierId).filter(Objects::nonNull).distinct().toList())
                 .stream().collect(Collectors.toMap(Supplier::getId, Function.identity()));
-        Map<Long, BigDecimal> stockMap = new HashMap<>();
-        Map<Long, BigDecimal> returnedMap = new HashMap<>();
-        for (MaterialBatch batch : batches) {
-            stockRepository.findByBatchId(batch.getId())
-                    .ifPresent(s -> stockMap.put(batch.getId(), s.getQuantity()));
-            returnedMap.put(batch.getId(), returnRepository.sumQuantityByBatch(batch.getTenantId(), batch.getId()));
-        }
+        // 批量查询库存与退货合计，避免逐批次 N+1 查询
+        List<Long> batchIds = batches.stream().map(MaterialBatch::getId).toList();
+        Map<Long, BigDecimal> stockMap = stockRepository.findByBatchIdIn(batchIds).stream()
+                .collect(Collectors.toMap(InventoryStock::getBatchId, s -> zeroIfNull(s.getQuantity())));
+        Map<Long, BigDecimal> returnedMap = returnRepository
+                .sumQuantityByBatchIds(batches.get(0).getTenantId(), batchIds).stream()
+                .collect(Collectors.toMap(MaterialReturnRepository.BatchReturnSum::getBatchId,
+                        s -> zeroIfNull(s.getQuantity())));
         return batches.stream().map(b -> {
             MaterialArchive material = materialMap.get(b.getMaterialId());
             Supplier supplier = supplierMap.get(b.getSupplierId());
@@ -569,6 +571,35 @@ public class WeighService {
             throw BizException.badRequest("无效的状态值");
         }
         return normalized;
+    }
+
+    /**
+     * 磅单照片地址仅允许 http/https 协议（可空），防止 javascript:/data:/file: 等危险协议入库。
+     */
+    private String validatePhotoUrl(String photoUrl) {
+        String trimmed = trimToNull(photoUrl);
+        if (trimmed == null) {
+            return null;
+        }
+        if (trimmed.length() > 500) {
+            throw BizException.badRequest("磅单照片地址长度不能超过 500 位");
+        }
+        try {
+            URI uri = new URI(trimmed);
+            String scheme = uri.getScheme();
+            if (scheme == null
+                    || !("http".equalsIgnoreCase(scheme) || "https".equalsIgnoreCase(scheme))
+                    || uri.getHost() == null) {
+                throw BizException.badRequest("磅单照片地址仅支持 http/https 协议");
+            }
+        } catch (URISyntaxException ex) {
+            throw BizException.badRequest("磅单照片地址格式不正确");
+        }
+        return trimmed;
+    }
+
+    private BigDecimal zeroIfNull(BigDecimal value) {
+        return value == null ? BigDecimal.ZERO : value;
     }
 
     private String trimToNull(String value) {

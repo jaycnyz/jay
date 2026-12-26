@@ -2,6 +2,7 @@ package com.concrete.platform.modules.m4.dto;
 
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.DecimalMin;
+import jakarta.validation.constraints.Digits;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Size;
@@ -185,6 +186,7 @@ public final class InventoryDtos {
             @NotNull(message = "批次不能为空")
             Long batchId,
             @DecimalMin(value = "0.001", message = "退货数量必须大于 0")
+            @Digits(integer = 11, fraction = 3, message = "退货数量最多 3 位小数")
             BigDecimal quantity,
             @Size(max = 500, message = "退货原因长度不能超过 500 位")
             String reason,

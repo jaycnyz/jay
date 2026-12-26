@@ -227,7 +227,7 @@
           </el-col>
         </el-row>
         <el-form-item label="磅单照片" prop="photoUrl">
-          <el-input v-model="weighForm.photoUrl" placeholder="照片地址（预留照片位，当前不提供上传）" />
+          <el-input v-model="weighForm.photoUrl" placeholder="仅支持 http:// 或 https:// 照片地址（预留照片位，当前不提供上传）" />
         </el-form-item>
         <el-form-item label="备注" prop="remark">
           <el-input v-model="weighForm.remark" type="textarea" :rows="2" />

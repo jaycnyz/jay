@@ -129,6 +129,22 @@ class M4IntegrationTest extends AbstractIntegrationTest {
                                 "京A12345", 50, 10, 39, "2026-12-25T02:10:00Z", "http://photo/1.jpg"))))
                 .andExpect(status().isBadRequest());
 
+        // 磅单照片地址协议校验：仅允许 http/https，拒绝 javascript:/ftp:
+        mockMvc.perform(post("/api/m4/weighbills")
+                        .header("Authorization", bearer(adminToken))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json(weighPayload(materialId, supplierId, poId, appointmentId,
+                                "京A12345", 50, 10, 40, "2026-12-25T02:10:00Z", "javascript:alert(1)"))))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.message").value(org.hamcrest.Matchers.containsString("http/https")));
+        mockMvc.perform(post("/api/m4/weighbills")
+                        .header("Authorization", bearer(adminToken))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json(weighPayload(materialId, supplierId, poId, appointmentId,
+                                "京A12345", 50, 10, 40, "2026-12-25T02:10:00Z", "ftp://photo/1.jpg"))))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.message").value(org.hamcrest.Matchers.containsString("http/https")));
+
         // 手工过磅
         MvcResult weighResult = mockMvc.perform(post("/api/m4/weighbills")
                         .header("Authorization", bearer(adminToken))
@@ -306,6 +322,144 @@ class M4IntegrationTest extends AbstractIntegrationTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data[0].totalQuantity").value(0.0));
         assertAuditContains(adminToken, "退货管理", "退货", "部分退货");
+    }
+
+    @Test
+    void rejectedReturnQuantityPrecisionIsValidatedAndConsistent() throws Exception {
+        String adminToken = loginAsAdmin();
+        String suffix = uniqueSuffix();
+        long supplierId = createSupplier(adminToken, "SUP-P-" + suffix, "精度供应商", null);
+        long materialId = createMaterial(adminToken, "精度材料-" + suffix, "CEMENT", "吨", 0, null);
+        long itemId = createInspectionItem(adminToken, "精度快检-" + suffix, null, null);
+        long weighId = createWeigh(adminToken, materialId, supplierId, 10, null, null, "京E00001", null);
+        MvcResult failResult = mockMvc.perform(post("/api/m4/inspections")
+                        .header("Authorization", bearer(adminToken))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json(Map.of(
+                                "weighRecordId", weighId,
+                                "conclusion", "FAIL",
+                                "items", List.of(Map.of("itemId", itemId, "resultValue", "不合格", "qualified", false))
+                        ))))
+                .andExpect(status().isOk())
+                .andReturn();
+        long batchId = readBody(failResult).path("data").path("batchId").asLong();
+        String batchNo = readBody(failResult).path("data").path("batchNo").asText();
+
+        // 超过 NUMERIC(14,3) 精度（4 位小数）被校验拒绝，批次保持原状态且可继续退货
+        mockMvc.perform(post("/api/m4/returns")
+                        .header("Authorization", bearer(adminToken))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json(Map.of("batchId", batchId, "quantity", new BigDecimal("9.9996"), "reason", "超精度"))))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.message").value(org.hamcrest.Matchers.containsString("3 位小数")));
+        mockMvc.perform(get("/api/m4/batches").param("keyword", batchNo).param("size", "100")
+                        .header("Authorization", bearer(adminToken)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.list[0].status").value("REJECTED"))
+                .andExpect(jsonPath("$.data.list[0].returnedQuantity").value(0.0));
+
+        // 3 位小数边界：退 9.999 后剩余 0.001，可继续退剩余 0.001 并置为 RETURNED
+        mockMvc.perform(post("/api/m4/returns")
+                        .header("Authorization", bearer(adminToken))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json(Map.of("batchId", batchId, "quantity", new BigDecimal("9.999"), "reason", "部分退货"))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.quantity").value(9.999));
+        mockMvc.perform(get("/api/m4/batches").param("keyword", batchNo).param("size", "100")
+                        .header("Authorization", bearer(adminToken)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.list[0].status").value("REJECTED"))
+                .andExpect(jsonPath("$.data.list[0].returnedQuantity").value(9.999));
+        mockMvc.perform(post("/api/m4/returns")
+                        .header("Authorization", bearer(adminToken))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json(Map.of("batchId", batchId, "quantity", new BigDecimal("0.001"), "reason", "退剩余"))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.quantity").value(0.001));
+        mockMvc.perform(get("/api/m4/batches").param("keyword", batchNo).param("size", "100")
+                        .header("Authorization", bearer(adminToken)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.list[0].status").value("RETURNED"))
+                .andExpect(jsonPath("$.data.list[0].returnedQuantity").value(10.0));
+    }
+
+    @Test
+    void taskBindingRequiresEffectiveRecipeVersion() throws Exception {
+        String adminToken = loginAsAdmin();
+        String suffix = uniqueSuffix();
+        long lineId = createLine(adminToken, "LINE-M4B-" + suffix);
+        long orderId = prepareConfirmedOrder(adminToken, suffix);
+
+        MvcResult recipeResult = mockMvc.perform(post("/api/m3/recipes")
+                        .header("Authorization", bearer(adminToken))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json(Map.of(
+                                "code", "REC-M4B-" + suffix,
+                                "name", "任务绑定校验配方",
+                                "strengthGrade", "C30",
+                                "status", "ENABLED",
+                                "items", List.of(Map.of(
+                                        "materialName", "水泥-" + suffix,
+                                        "materialType", "CEMENT",
+                                        "theoreticalDosage", 300,
+                                        "moistureContent", 0,
+                                        "lossRate", 0
+                                ))
+                        ))))
+                .andExpect(status().isOk())
+                .andReturn();
+        long recipeId = readBody(recipeResult).path("data").path("recipe").path("id").asLong();
+        long versionId = readBody(recipeResult).path("data").path("versions").get(0).path("id").asLong();
+
+        // 草稿版本不可绑定任务单
+        mockMvc.perform(post("/api/m2/tasks")
+                        .header("Authorization", bearer(adminToken))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json(taskPayload(orderId, lineId, versionId, "2031-07-04"))))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.message").value(org.hamcrest.Matchers.containsString("生效")));
+
+        // 待审版本不可绑定
+        mockMvc.perform(post("/api/m3/recipe-versions/" + versionId + "/submit")
+                        .header("Authorization", bearer(adminToken)))
+                .andExpect(status().isOk());
+        mockMvc.perform(post("/api/m2/tasks")
+                        .header("Authorization", bearer(adminToken))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json(taskPayload(orderId, lineId, versionId, "2031-07-04"))))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.message").value(org.hamcrest.Matchers.containsString("生效")));
+
+        // 生效后可绑定
+        mockMvc.perform(post("/api/m3/recipe-versions/" + versionId + "/approve")
+                        .header("Authorization", bearer(adminToken)))
+                .andExpect(status().isOk());
+        MvcResult taskResult = mockMvc.perform(post("/api/m2/tasks")
+                        .header("Authorization", bearer(adminToken))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json(taskPayload(orderId, lineId, versionId, "2031-07-04"))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.recipeVersionId").value(versionId))
+                .andReturn();
+        long taskId = readBody(taskResult).path("data").path("id").asLong();
+
+        // 调整任务单时同样校验：新草稿版本不可绑定
+        MvcResult draftVersionResult = mockMvc.perform(post("/api/m3/recipes/" + recipeId + "/versions")
+                        .header("Authorization", bearer(adminToken))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json(Map.of("changeNote", "新草稿版本"))))
+                .andExpect(status().isOk())
+                .andReturn();
+        long draftVersionId = readBody(draftVersionResult).path("data").path("versions").get(0).path("id").asLong();
+        Map<String, Object> updatePayload = taskPayload(orderId, lineId, draftVersionId, "2031-07-04");
+        updatePayload.remove("orderId");
+        updatePayload.put("volume", 10);
+        mockMvc.perform(put("/api/m2/tasks/" + taskId)
+                        .header("Authorization", bearer(adminToken))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json(updatePayload)))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.message").value(org.hamcrest.Matchers.containsString("生效")));
     }
 
     @Test
@@ -1033,8 +1187,7 @@ class M4IntegrationTest extends AbstractIntegrationTest {
         return orderId;
     }
 
-    private long createTask(String token, long orderId, long lineId, Long recipeVersionId, String planDate)
-            throws Exception {
+    private Map<String, Object> taskPayload(long orderId, long lineId, Long recipeVersionId, String planDate) {
         Map<String, Object> payload = new HashMap<>();
         payload.put("orderId", orderId);
         payload.put("lineId", lineId);
@@ -1045,10 +1198,15 @@ class M4IntegrationTest extends AbstractIntegrationTest {
         if (recipeVersionId != null) {
             payload.put("recipeVersionId", recipeVersionId);
         }
+        return payload;
+    }
+
+    private long createTask(String token, long orderId, long lineId, Long recipeVersionId, String planDate)
+            throws Exception {
         MvcResult result = mockMvc.perform(post("/api/m2/tasks")
                         .header("Authorization", bearer(token))
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content(json(payload)))
+                        .content(json(taskPayload(orderId, lineId, recipeVersionId, planDate))))
                 .andExpect(status().isOk())
                 .andReturn();
         return readBody(result).path("data").path("id").asLong();
