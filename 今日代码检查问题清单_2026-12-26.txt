@@ -1,0 +1,83 @@
+混凝土智力工厂平台 · 每日代码审查问题清单
+审查日期：2026-12-26
+仓库：jay（https://github.com/jaycnyz/jay.git）
+审查方式：只读源码审查（未修改任何业务代码）
+检查环境：Linux 沙箱，未安装 JDK/javac/Maven，未执行后端 `mvn test`；工作区无前端依赖，未执行 `npm run build`。以下结论均基于 origin/feature/m0-foundation 源码静态核对。
+
+====================================================================
+一、Git 状态与审查范围
+====================================================================
+- 已拉取全部分支。master 仍为初始提交 e97070b，无变化。
+- 最近提交（按提交时间倒序）：
+  1. 1b785f9（2026-12-25 23:25:29 +0800，feature/m0-foundation）
+     `feat: update workspace`，12 个文件，+385/-40。
+     主要内容：针对 2026-12-25 审查问题清单的修复——不合格（REJECTED）批次支持累计部分退货、库存/批次/任务悲观写锁并发控制（领用、倒冲、入库、盘点、损耗、退货）、批次列表返回 returnedQuantity、前端退货页适配、M4 并发与部分退货集成测试、README/技术方案更新。
+  2. 9f951e8（2026-12-25 23:19:42 +0800，trae/agent-b12a925b4dd77c29）
+     仅新增 `今日代码检查问题清单_2026-12-25.txt`（审查报告，非产品代码）。
+  3. 81aef91（2026-12-24 23:12:46 +0800，trae/agent-b07d5754c2566cca）
+     仅新增 `今日代码检查报告_2026-12-24.txt`（审查报告，非产品代码）。
+- 其余远程分支最新提交均早于 12-24，无新增代码。yz 仓库无读取权限，不在本次范围。
+
+====================================================================
+二、对 2026-12-25 高优先级问题的修复核对（静态结论）
+====================================================================
+- 高-01（REJECTED 批次部分退货）：已修复。StockService.returnBatch 的 REJECTED 分支按 `sumQuantityByBatch` 累计已退数量计算剩余可退数量，部分退货保持 REJECTED，累计达到净重后才置 RETURNED 并调用 markWeighReturned；超过剩余可退数量返回 400。前端退货页展示已退/可退数量。
+- 高-02（并发控制）：已修复。库存行使用 `SELECT ... FOR UPDATE`（单批次 findForUpdate、FIFO findByMaterialForUpdate 按 batchId 升序），入库/盘点/损耗/退货锁定批次行，倒冲锁定任务行并按材料 ID 升序统一加锁；锁顺序均为「批次→库存」或「任务→库存」，未发现环路死锁。并发集成测试覆盖领用防超扣、入库/倒冲防重复、盘点与领用对平。
+- 注：上述修复未能实际执行测试复验（环境无 JDK/Maven），结论为源码静态判断。
+
+====================================================================
+三、问题清单
+====================================================================
+
+【中-01】REJECTED 批次部分退货缺少数量精度校验/归一化，超过 3 位小数时批次会卡在 REJECTED 且剩余可退为 0
+严重级别：中
+文件/位置：
+  - backend/src/main/java/com/concrete/platform/modules/m4/service/StockService.java:529-556（returnBatch 的 REJECTED 分支，尤其 533-546 行）
+  - backend/src/main/java/com/concrete/platform/modules/m4/dto/InventoryDtos.java:184-195（ReturnCreateRequest.quantity 仅 @DecimalMin("0.001")，无 @Digits）
+  - 关联表结构：V9 迁移 `biz_material_return.quantity NUMERIC(14, 3)`、`biz_material_batch.net_weight NUMERIC(14, 3)`
+问题说明：
+  新逻辑用「历史退货合计（来自数据库，已按 3 位小数舍入）+ 本次请求数量（未舍入的入参）」与净重比较来决定是否置 RETURNED，但请求数量落库时会被 NUMERIC(14,3) 四舍五入，内存判断与数据库落库口径不一致。
+复现步骤（接口直调，绕过前端 3 位小数输入框）：
+  1) 准备检验不合格批次：净重 netWeight = 10.000，状态 REJECTED，历史退货 0。
+  2) POST /api/m4/returns，body：`{"batchId": <批次ID>, "quantity": 9.9996, "reason": "部分退货"}`。
+  3) 预期结果：要么参数校验拒绝超过 3 位小数（400），要么按 3 位小数归一化后识别为已退满 10.000 并将批次/过磅单置为 RETURNED。
+  4) 实际结果：校验通过（9.9996 <= 剩余 10.000）；`biz_material_return.quantity` 落库为 10.000，但内存比较 0 + 9.9996 < 10.000，批次状态仍为 REJECTED，接口响应数量为 9.9996（与库中 10.000 不一致）。
+  5) 再次查询 `GET /api/m4/batches`：returnedQuantity = 10.000、status = REJECTED（可退数量 0）；再次调用退货接口返回 400「批次已全部退货」，批次无法变为 RETURNED，也因检验不合格无法入库，形成卡死状态。
+影响：REJECTED 批次状态与已退数量不一致、业务流卡死；同类未加 @Digits 的数量字段（领用/损耗/盘点/退货）也存在库内舍入与内存计算不一致风险（昨日清单低-02 的延伸）。
+修改建议：
+  1) 对 ReturnCreateRequest.quantity 及其他数量类 BigDecimal 字段增加 `@Digits(integer = 11, fraction = 3)`；或
+  2) 在服务入口统一 `setScale(3, RoundingMode.HALF_UP)` 后再参与比较、落库与响应，确保内存判断与数据库口径一致；
+  3) 补充「REJECTED 批次 4 位小数退货」的边界测试。
+
+【低-01】批次列表返回 returnedQuantity 存在 N+1 查询
+严重级别：低
+文件/位置：backend/src/main/java/com/concrete/platform/modules/m4/service/WeighService.java:497-515（toBatchVoList）
+问题说明：
+  toBatchVoList 在循环内对每个批次各执行一次 `stockRepository.findByBatchId` 与 `returnRepository.sumQuantityByBatch`，每页 10/100 条会额外产生 20/200 次查询（其中含聚合查询），批次列表与入库响应均会触发。
+修改建议：
+  一次性按 batchId 集合查询库存与退货合计（如 `sum(quantity) group by batchId` 或按批次批量查询后在内存汇总），避免循环内逐条查询。
+
+【低-02】findByBatchIdForUpdate 未带 tenantId/siteId 过滤，与其他锁查询口径不一致
+严重级别：低
+文件/位置：backend/src/main/java/com/concrete/platform/modules/m4/repository/InventoryStockRepository.java:39-44
+问题说明：
+  findForUpdate、findByMaterialForUpdate 均带 tenantId/siteId 条件，而 findByBatchIdForUpdate 仅按 batchId 查询。当前调用方（stocktake、returnBatch）已先通过 requireBatchForUpdate 校验租户与站点，暂不构成越权，但缺少租户条件属于防御性不足，后续若被其他入口复用存在跨租户误锁/误读风险。
+修改建议：补充 `tenantId`（及按需 siteId）参数与条件，与其余锁查询保持一致。
+
+【低-03】README「Git 状态」与实际提交状态不符，且遗留未使用导入/死代码
+严重级别：低
+文件/位置：
+  - README.md:261-264（仍写 HEAD 为 `5b498ae`、审查修复改动「保留在工作区，未提交、未推送」，但 1b785f9 已包含这些改动并已推送到 origin/feature/m0-foundation）
+  - backend/src/main/java/com/concrete/platform/modules/m4/service/StockService.java:65（未使用 import java.util.LinkedHashMap）、743-745（无调用方的 `materialMap(List<Stocktake>, boolean unused)` 死方法）
+问题说明：
+  文档状态与仓库实际不一致，易误导后续协作者；未使用导入与死方法为规范类问题（昨日清单低-04 遗留未清理）。
+修改建议：
+  更新 README Git 状态为实际 HEAD `1b785f9` 与已推送状态；清理未使用 import 与死方法。
+
+====================================================================
+四、验证说明与风险
+====================================================================
+- 已验证事实：上述问题定位与代码行号均来自 origin/feature/m0-foundation（1b785f9）源码核对；高-01/高-02 修复逻辑静态核对通过。
+- 未验证项（推测/待复验）：环境无 JDK/Maven，未运行 `mvn -B -o test`，README 记录的 59 个测试通过为提交方声明，需在具备 JDK 的环境复验；前端未执行构建；Docker 部署未验证；yz 仓库无权限未检查。
+- 既有未关闭风险（2026-12-25 清单中-01～中-04、低-01～低-04，本次提交未涉及）：取消采购单产生孤儿预约、任务绑定/倒冲未校验 M3 配方版本状态、材料改名/改单位破坏库存口径、磅单 photoUrl 未校验协议存在存储型脚本/钓鱼风险等，仍建议按原清单排期处理。
+- 结论：最新提交 1b785f9 未发现高严重级别缺陷，但存在 1 个中等级别数据一致性边界缺陷（中-01）与 3 个低级别规范/性能问题，建议修复后再进入下一阶段。
