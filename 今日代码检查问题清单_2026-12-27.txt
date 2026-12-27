@@ -1,0 +1,158 @@
+混凝土智力工厂平台 · 每日代码审查问题清单
+审查日期：2026-12-27
+仓库：jay（https://github.com/jaycnyz/jay.git）
+审查基线：origin/feature/m0-foundation 的 1b785f9（2026-12-26 审查基线）
+本次审查范围：1b785f9 之后的新提交
+审查方式：只读源码审查（未修改任何产品代码）
+检查环境：Linux 沙箱；未安装 JDK/javac/Maven，未执行后端 `mvn test`；前端未重新安装依赖构建。以下后端结论均为基于 origin/feature/m0-foundation 0d5fbc7 源码的静态核对。
+
+====================================================================
+一、Git 状态与审查范围
+====================================================================
+- 已拉取全部远程分支。master 仍为初始提交 e97070b，无变化。
+- origin/feature/m0-foundation 在基线 1b785f9 之后仅有 1 个新提交：
+  0d5fbc7（2026-12-26 23:25:42 +0800）
+  `fix(m4): 修复审查发现的退货精度、并发与校验问题`
+  17 个文件，+277/-65。主要内容：
+  1) ReturnCreateRequest.quantity 增加 @Digits(integer=11, fraction=3)，StockService 数量统一按 NUMERIC(14,3) setScale(3, HALF_UP) 归一化；
+  2) WeighService.toBatchVoList 库存/退货合计改为批量查询，消除 N+1；
+  3) InventoryStockRepository.findByBatchIdForUpdate 补齐 tenantId/siteId 过滤；
+  4) WeighService 新增 photoUrl 仅允许 http/https 校验；
+  5) TaskService 绑定配方版本要求 EFFECTIVE，前端任务页配方版本选项过滤；
+  6) 清理未使用 import 与死方法，补充 2 个 M4 集成测试（M4IntegrationTest 7→9 例），更新 README 与技术方案。
+- 其他远程分支最新提交核查：trae/agent-7653c6bc012b84b7（b28a72c，12-26）仅新增审查清单文本；trae/agent-b12a925b4dd77c29（9f951e8，12-25）仅新增审查清单文本；其余分支最新提交均早于本次基线或仅为 CI 配置，无更新的平台产品代码。
+- yz 仓库无读取权限，不在本次范围内。
+
+====================================================================
+二、对 2026-12-26 审查修复的静态核对
+====================================================================
+- 退货精度（12-26 中-01）：已修复。ReturnCreateRequest.quantity 增加 @Digits(11,3)；StockService.returnBatch 在 REJECTED/IN_STOCK 分支、consume、backflush、manualIssue、recordLoss、stocktake 中统一归一化，内存比较与 DB 口径一致；补充了 4 位小数拒绝与 0.001 边界退完的集成测试。静态核对通过。
+- 批次列表 N+1（12-26 低-01）：已修复。toBatchVoList 改为 findByBatchIdIn 批量查库存、sumQuantityByBatchIds group by batchId 批量查退货合计，空列表有提前返回。静态核对通过。
+- 锁查询口径（12-26 低-02）：已修复。findByBatchIdForUpdate 增加 tenantId/siteId 条件，stocktake 与 returnBatch 调用方同步传入 batch 的 tenantId/siteId。静态核对通过。
+- README/未使用 import/死方法（12-26 低-03）：已修复。全仓库检索被删除的仓库方法与 materialMap(List, boolean) 无残留引用；改动 Java 文件未发现未使用 import；README 已更新为已推送状态，测试数量 61 与源码 @Test 数量一致。静态核对通过。
+- 说明：上述“通过”仅代表静态逻辑核对；因环境无 JDK/Maven，README 记录的 61 个测试通过为提交方声明，未在本次审查中实际执行复验。
+
+====================================================================
+三、问题清单（本次新提交 0d5fbc7 引入或修复不完整）
+====================================================================
+
+【严重/高】
+无。未发现导致数据损坏、越权或服务不可用的高严重级别新缺陷。
+
+--------------------------------------------------------------------
+【中-01】配方版本过期后，已绑定该版本的存量任务无法调整，且任务列表配方版本显示退化为“版本 #ID”
+严重级别：中
+文件/位置：
+  - backend/src/main/java/com/concrete/platform/modules/m2/service/TaskService.java:246、253-267（重点是 260-262 行）
+  - backend/src/main/java/com/concrete/platform/modules/m3/service/RecipeService.java:295-313（审批新版本时自动把原 EFFECTIVE 版本置 EXPIRED）
+  - frontend/src/views/m2/task/index.vue:332-339（recipeVersionLabel）、341-348（loadRecipeVersionOptions，345 行过滤）
+问题原因：
+  TaskService.update 无论是新建绑定还是调整已有任务，都会调用 resolveRecipeVersionId 重新校验 request.recipeVersionId 必须为 EFFECTIVE；而 M3 审批新配方版本时会把原生效版本自动置为 EXPIRED。存量任务仍保存旧 recipeVersionId。
+  同时前端 loadRecipeVersionOptions 只把 EFFECTIVE 选项放入 recipeVersionOptions：
+  1) 任务列表 recipeVersionLabel 从该过滤后的列表中查找版本，旧版本查不到后回退显示“版本 #ID”，失去配方名与版本号；
+  2) 调整任务弹窗的 el-select 也没有当前绑定版本选项（显示原始 ID），用户即使只修改备注/方量/时间，提交时仍会携带旧 recipeVersionId，被后端 400 拒绝，任务无法调整。
+复现步骤（接口/页面）：
+  1) 配方 V1 审批为 EFFECTIVE，创建任务单绑定 V1（允许）。
+  2) 为同一配方创建 V2 并提交、审批生效；按 RecipeService.approve 逻辑，V1 自动变 EXPIRED。
+  3) 查看任务列表：原任务配方版本列显示“版本 #<id>”而非“配方名 · V1”。
+  4) 打开该任务“调整”，仅修改备注或方量后保存：PUT /api/m2/tasks/{id} 返回 400“仅已生效（EFFECTIVE）的配方版本可绑定任务单”。
+预期结果：已绑定历史版本的任务应可正常调整（或给出明确的“版本已失效，请重新绑定”引导），列表中应能看到原配方名与版本号。
+实际结果：列表显示退化，任务调整被无条件阻断。
+修改建议：
+  1) 后端 update 时，若 request.recipeVersionId 与 task.getRecipeVersionId() 相同（未变更绑定），允许保留原值，仅对“新绑定/变更绑定”校验 EFFECTIVE；或按业务规则要求重新绑定并在接口错误信息与前端明确引导。
+  2) 前端保留全量版本文本用于展示/回填，仅在下拉可选时禁用或过滤非 EFFECTIVE 项（例如 options 增加 disabled 标记，或另存 allRecipeVersionOptions 用于 label）。
+  3) 补充集成测试：任务绑定生效版本后审批新版本使旧版本 EXPIRED，再调整任务与查询列表标签。
+
+--------------------------------------------------------------------
+【中-02】倒冲环节仍未校验配方版本状态，2026-12-25 中-02 仅修复了“绑定”一半，存量异常绑定/后续失效版本仍可驱动倒冲扣库存
+严重级别：中
+文件/位置：
+  - backend/src/main/java/com/concrete/platform/modules/m4/service/StockService.java:297-382（backflush；313-320 行读取版本与明细后未校验 status）
+  - backend/src/main/java/com/concrete/platform/modules/m2/service/TaskService.java:253-267（仅绑定/调整时校验 EFFECTIVE）
+  - backend/src/main/java/com/concrete/platform/modules/m3/service/RecipeService.java:295-313（新版本生效使旧版本 EXPIRED）
+问题原因：
+  本次提交只限制了 M2 创建/调整任务时新绑定版本必须为 EFFECTIVE；M4 backflush 仍只校验任务存在、已绑定版本、未取消、未倒冲、配方同站点、明细非空，没有校验 version.status。
+  因此：
+  1) 修复前已绑定了 DRAFT/PENDING_REVIEW 版本的历史任务（未做数据清理/迁移），仍可调用 POST /api/m4/inventory/backflush 按未审批配方扣减库存；
+  2) 绑定后被新版本生效自动置为 EXPIRED 的版本，倒冲接口仍放行。
+  2026-12-25 审查中-02 明确建议“任务绑定接口与倒冲接口校验 version.status == EFFECTIVE”，本次仅完成绑定侧；技术方案 14.3 第 10 条也只描述了绑定侧修复。
+复现步骤：
+  1) 构造一个已绑定 DRAFT（修复前数据或直接数据库造数）/EXPIRED 配方版本的任务单。
+  2) 准备对应材料库存，调用 POST /api/m4/inventory/backflush（仅 taskId）。
+  3) 预期：非 EFFECTIVE 版本应被拒绝（或按明确的产品口径说明历史快照版本可使用）。
+  4) 实际：接口成功，按该版本明细扣减库存并写入 BACKFLUSH 领用与流水。
+修改建议：
+  1) 明确产品口径：若要求倒冲只能使用生效版本，则在 StockService.backflush 校验 M3Constants.VERSION_EFFECTIVE.equals(version.getStatus())，并清理/迁移修复前绑定了非生效版本的存量任务；
+  2) 若业务确需“任务绑定时的版本快照”在版本失效后仍可倒冲，则应在文档/接口注释明确说明，并在版本绑定时保证快照合法性、对修复前的草稿/待审绑定数据做一次清理校验；
+  3) 补充“失效版本/非生效版本倒冲被拒绝（或按确认口径处理）”的集成测试。
+
+--------------------------------------------------------------------
+【低-01】新增批量查询 findByBatchIdIn 未带 tenantId/siteId 过滤，且批次列表批量汇总依赖“首条批次租户”，与既有租户/站点隔离口径不一致
+严重级别：低
+文件/位置：
+  - backend/src/main/java/com/concrete/platform/modules/m4/repository/InventoryStockRepository.java:17（`List<InventoryStock> findByBatchIdIn(Collection<Long> batchIds);`）
+  - backend/src/main/java/com/concrete/platform/modules/m4/service/WeighService.java:501-507（toBatchVoList，505 行使用 batches.get(0).getTenantId()）
+  - backend/src/main/java/com/concrete/platform/modules/m4/repository/MaterialReturnRepository.java:25-31（sumQuantityByBatchIds 仅带 tenantId，未带 siteId）
+问题原因：
+  本次修复低-02 时给锁查询补齐了 tenantId/siteId，但新增的非锁批量查询 findByBatchIdIn 没有租户/站点条件；当前调用方 batchIds 来自已按租户/站点过滤的批次列表，暂未形成越权，但属于防御性不足，后续被其他入口复用时会成为跨租户读取库存的入口。
+  同方法内 returnRepository.sumQuantityByBatchIds 只取 `batches.get(0).getTenantId()`，依赖调用方保证列表内所有批次同租户；当前 batchPage/inbound 均满足，但属于隐式前提。
+修改建议：
+  1) 将库存批量查询改为带租户（及按需站点）过滤，如 `findByTenantIdAndBatchIdIn(Long tenantId, Collection<Long> batchIds)`，WeighService 传入明确租户；
+  2) 退货合计查询按需补 siteId 或明确注释仅按全局唯一 batchId + 租户过滤；toBatchVoList 内按批次租户分组或前置断言同租户，避免隐式依赖首元素。
+
+--------------------------------------------------------------------
+【低-02】精度约束仅补到退货数量，其余数量/重量字段仍缺 @Digits；归一化会把超精度输入静默四舍五入，超大值仍可能 500
+严重级别：低
+文件/位置：
+  - backend/src/main/java/com/concrete/platform/modules/m4/dto/InventoryDtos.java:64-72（IssueCreateRequest）、97-103（ActualOverride）、141-149（StocktakeCreateRequest）、173-180（LossCreateRequest）仅 @DecimalMin，无 @Digits；仅 185-190（ReturnCreateRequest）有 @Digits
+  - backend/src/main/java/com/concrete/platform/modules/m4/service/StockService.java:833-835（normalizeQuantity）
+  - backend/src/main/java/com/concrete/platform/modules/m4/dto/WeighDtos.java:59-73（WeighCreateRequest 的 grossWeight/tareWeight/netWeight 无 @Digits）
+  - backend/src/main/java/com/concrete/platform/modules/m4/service/WeighService.java:256-282（称重未对重量做 setScale 归一化）
+问题原因：
+  1) StockService 现对领用/倒冲覆盖/损耗/盘点/退货统一 setScale(3, HALF_UP)，但只有退货 DTO 增加 @Digits(integer=11, fraction=3)。接口传入 4 位以上小数时其余接口不会报错，而是被静默四舍五入（例如领用/损耗 1.2345 → 1.235，盘点实盘 10.0004 → 10.000 可能直接判 MATCH），与“参数精度不符应返回 400”的校验语义不一致；传入超过 11 位整数部分的数值仍会触发数据库 NUMERIC(14,3) 溢出返回 500。
+  2) ReturnCreateRequest 的 @Digits 统一提示“退货数量最多 3 位小数”，当整数位超过 11 位时提示同样文案，错误信息不准确。
+  3) 过磅毛重/皮重/净重未加 @Digits 也未归一化：如提交 10.0005 可通过“净重=毛重-皮重”校验，但落库 NUMERIC(14,3) 会四舍五入，内存响应值与数据库值可能不一致。
+修改建议：
+  1) 为所有 NUMERIC(14,3) 数量/重量字段补 `@Digits(integer = 11, fraction = 3)`（或按业务明确允许的精度），并区分“整数位超限/小数位超限”提示；
+  2) 过磅重量在比较、落库与响应前统一按 3 位小数归一化，或直接依赖 @Digits 拒绝超精度输入；
+  3) 补充 4 位小数领用/损耗/盘点/倒冲覆盖及称重精度的参数校验测试。
+
+--------------------------------------------------------------------
+【低-03】photoUrl 协议校验仅覆盖新建磅单，存量数据与前端直链渲染仍未收口
+严重级别：低
+文件/位置：
+  - backend/src/main/java/com/concrete/platform/modules/m4/service/WeighService.java:282、579-599（仅 createWeigh 调用 validatePhotoUrl）
+  - frontend/src/views/m4/weigh/index.vue:37（`<el-link ... :href="row.photoUrl" target="_blank">` 未做协议白名单校验，也未加 rel="noopener noreferrer"）
+问题原因：
+  后端校验只发生在新过磅单创建；本次未提供存量 `biz_weigh_record.photo_url` 的清理/迁移，也未在读取或前端渲染时兜底。若库中已有修复前写入的 `javascript:`/`data:` 等地址（或后续其他入口写入），点击“查看”仍可能触发危险协议链接；与 2026-12-25 中-04 的完整建议（后端校验 + 前端白名单与 rel）相比属于修复不完整。
+  另外 validatePhotoUrl 使用 java.net.URI 并要求 getHost() 非空，对包含未编码中文或空格的常见 URL 会返回“格式不正确”，需确认前端是否统一做 encodeURI/提示，避免正常照片地址被误拒。
+修改建议：
+  1) 前端渲染前统一做 http/https 白名单判断（不满足则不渲染链接或显示纯文本），链接增加 rel="noopener noreferrer"；
+  2) 提供一次性数据清理/校验脚本（将历史非 http/https photo_url 置空或标记），或在读取/返回 VO 时做兜底；
+  3) 在 DTO 校验信息与前端输入提示中说明需要合法编码的 http/https 地址，并按需覆盖 data:/file:/空主机等测试用例。
+
+--------------------------------------------------------------------
+【低-04】新增测试覆盖缺口：未覆盖 EXPIRED 版本绑定/倒冲，photoUrl 未覆盖 data:/file: 等声明场景
+严重级别：低
+文件/位置：
+  - backend/src/test/java/com/concrete/platform/M4IntegrationTest.java:327-460（新增用例）、129-144（photoUrl 新增断言）
+  - docs/技术方案-v0.1.md:753、README.md:169、232
+问题说明：
+  1) docs/技术方案 14.3 第 10 条称“草稿/待审/失效拒绝”，但新增 taskBindingRequiresEffectiveRecipeVersion 只覆盖 DRAFT、PENDING_REVIEW 拒绝与 EFFECTIVE 允许，未构造 EXPIRED 版本用例；也未覆盖“已绑定版本失效后任务调整/倒冲”场景（正是中-01/中-02 的触发路径）。
+  2) photoUrl 测试只覆盖 javascript: 与 ftp:，文档声明拒绝的 data:、file:、无 host（如 http:///x）未覆盖。
+修改建议：补充 EXPIRED 版本绑定、任务绑定后版本失效再调整/倒冲、photoUrl data:/file:/非法 URI 的集成测试，确保文档声明与用例一致。
+
+====================================================================
+四、此前已报告但仍未关闭的历史风险（非本次 0d5fbc7 新增，供排期参考）
+====================================================================
+以下两项在 2026-12-25/12-26 清单中已报告，本次提交未涉及，当前 0d5fbc7 源码仍可复现：
+- 【中】取消 CONFIRMED 采购订单未同步取消其 PLANNED 到货预约（PurchaseService.cancel 仅改订单状态，预约残留不可用）：backend/src/main/java/com/concrete/platform/modules/m4/service/PurchaseService.java:158-168。
+- 【中】材料档案已有库存/引用时仍允许修改 materialName、unit，破坏库存口径与倒冲按名称匹配：backend/src/main/java/com/concrete/platform/modules/m4/service/ArchiveService.java:202-220、StockService.java:332-334、760-801。
+建议按原清单尽快排期处理。
+
+====================================================================
+五、验证说明与结论
+====================================================================
+- 已验证事实：本次新提交 0d5fbc7 的 diff、相关调用链与测试源码均已逐行静态核对；对 12-26 清单中“退货精度、批次列表 N+1、锁查询租户/站点过滤、未使用 import/死方法、README 状态”核对为已修复/已清理。
+- 未验证项：环境无 JDK/Maven，未执行 `mvn -B -o test`（README 记录 61 个测试通过为提交方声明）；未安装前端依赖执行 `npm run build`；未启动 PostgreSQL 做接口复测；未验证 Docker 部署；yz 仓库无权限未检查。
+- 结论：0d5fbc7 未发现高严重级别新缺陷，但存在 2 个中等级别问题（中-01 版本过期导致任务不可调整与前端显示退化；中-02 倒冲仍接受非生效版本，属前次问题修复不完整）及 4 个低级别问题（批量查询租户过滤口径、数量/重量精度约束不完整、photoUrl 前端/存量兜底、测试覆盖缺口），建议修复/确认后再进入下一阶段。
