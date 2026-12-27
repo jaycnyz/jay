@@ -139,11 +139,11 @@
         </el-row>
         <el-form-item label="配方版本" prop="recipeVersionId">
           <el-select v-model="form.recipeVersionId" filterable clearable placeholder="可选，留空则 M4 不执行倒冲" style="width: 100%">
-            <el-option v-for="v in recipeVersionOptions" :key="v.versionId"
-              :label="`${v.recipeName}（${v.recipeCode}）· V${v.versionNo} · ${v.strengthGrade}`"
+            <el-option v-for="v in formRecipeVersionOptions" :key="v.versionId"
+              :label="`${v.recipeName}（${v.recipeCode}）· V${v.versionNo} · ${v.strengthGrade}${v.status === 'EFFECTIVE' ? '' : ' · ' + versionStatusLabel(v.status)}`"
               :value="v.versionId" />
           </el-select>
-          <span class="form-tip">绑定 M3 生效版本后，可按任务方量执行原材料倒冲</span>
+          <span class="form-tip">新绑定仅可选择 M3 生效版本；已绑定版本后续失效不影响继续调整与倒冲</span>
         </el-form-item>
         <el-form-item label="配合比说明" prop="recipeVersionPlaceholder">
           <el-input v-model="form.recipeVersionPlaceholder" placeholder="可选，补充说明" />
@@ -188,6 +188,7 @@ const total = ref(0)
 const lineOptions = ref<LineOption[]>([])
 const orderOptions = ref<OrderItem[]>([])
 const recipeVersionOptions = ref<RecipeVersionOption[]>([])
+const originalRecipeVersionId = ref<number | undefined>(undefined)
 const dateRange = ref<[string, string] | null>(null)
 const query = reactive({
   page: 1,
@@ -329,20 +330,36 @@ function resetForm() {
   form.remark = ''
 }
 
+function versionStatusLabel(status: string): string {
+  if (status === 'EFFECTIVE') return '生效中'
+  if (status === 'EXPIRED') return '已失效'
+  if (status === 'PENDING_REVIEW') return '待审'
+  if (status === 'DRAFT') return '草稿'
+  return status
+}
+
 function recipeVersionLabel(row: TaskItem): string {
   if (row.recipeVersionId) {
     const option = recipeVersionOptions.value.find((v) => v.versionId === row.recipeVersionId)
-    if (option) return `${option.recipeName} · V${option.versionNo}`
+    if (option) {
+      const suffix = option.status === 'EFFECTIVE' ? '' : `（${versionStatusLabel(option.status)}）`
+      return `${option.recipeName}（${option.recipeCode}）· V${option.versionNo}${suffix}`
+    }
     return `版本 #${row.recipeVersionId}`
   }
   return row.recipeVersionPlaceholder || '-'
 }
 
+// 新绑定仅允许生效版本；编辑时保留当前已绑定版本（含后续失效的存量绑定）以便展示与不修改保存
+const formRecipeVersionOptions = computed(() =>
+  recipeVersionOptions.value.filter(
+    (v) => v.status === 'EFFECTIVE' || v.versionId === originalRecipeVersionId.value
+  )
+)
+
 async function loadRecipeVersionOptions() {
   try {
-    // 仅允许任务绑定已生效（EFFECTIVE）的配方版本，与后端校验保持一致
-    const options = await fetchRecipeVersionOptions()
-    recipeVersionOptions.value = options.filter((v) => v.status === 'EFFECTIVE')
+    recipeVersionOptions.value = await fetchRecipeVersionOptions()
   } catch {
     recipeVersionOptions.value = []
   }
@@ -351,6 +368,7 @@ async function loadRecipeVersionOptions() {
 async function openCreate(insert: boolean) {
   editingId.value = null
   inserting.value = insert
+  originalRecipeVersionId.value = undefined
   resetForm()
   form.isInserted = insert
   form.priority = insert ? 1 : 5
@@ -392,6 +410,7 @@ async function openEdit(row: TaskItem) {
   form.truckVolume = row.truckVolume
   form.priority = row.priority
   form.isInserted = row.isInserted
+  originalRecipeVersionId.value = row.recipeVersionId
   form.recipeVersionId = row.recipeVersionId
   form.recipeVersionPlaceholder = row.recipeVersionPlaceholder || ''
   form.remark = row.remark || ''

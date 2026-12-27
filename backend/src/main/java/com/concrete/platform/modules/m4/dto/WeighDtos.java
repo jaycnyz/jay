@@ -3,6 +3,7 @@ package com.concrete.platform.modules.m4.dto;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.DecimalMax;
 import jakarta.validation.constraints.DecimalMin;
+import jakarta.validation.constraints.Digits;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotEmpty;
 import jakarta.validation.constraints.NotNull;
@@ -60,12 +61,15 @@ public final class WeighDtos {
             Long appointmentId,
             @NotNull(message = "毛重不能为空")
             @DecimalMin(value = "0.001", message = "毛重必须大于 0")
+            @Digits(integer = 11, fraction = 3, message = "毛重最多 11 位整数、3 位小数")
             BigDecimal grossWeight,
             @NotNull(message = "皮重不能为空")
             @DecimalMin(value = "0", message = "皮重不能为负数")
+            @Digits(integer = 11, fraction = 3, message = "皮重最多 11 位整数、3 位小数")
             BigDecimal tareWeight,
             @NotNull(message = "净重不能为空")
             @DecimalMin(value = "0.001", message = "净重必须大于 0")
+            @Digits(integer = 11, fraction = 3, message = "净重最多 11 位整数、3 位小数")
             BigDecimal netWeight,
             @NotNull(message = "过磅时间不能为空")
             Instant weighedAt,
@@ -117,6 +121,7 @@ public final class WeighDtos {
             Long weighRecordId,
             @DecimalMin(value = "0", message = "含水率不能为负数")
             @DecimalMax(value = "100", message = "含水率不能超过 100%")
+            @Digits(integer = 5, fraction = 3, message = "含水率最多 5 位整数、3 位小数")
             BigDecimal moistureContent,
             Instant inspectedAt,
             @NotBlank(message = "检验结论不能为空")

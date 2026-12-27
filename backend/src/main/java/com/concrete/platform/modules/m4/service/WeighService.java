@@ -482,8 +482,8 @@ public class WeighService {
                     material == null ? null : material.getMaterialName(), material == null ? null : material.getUnit(),
                     w.getSupplierId(), supplier == null ? null : supplier.getName(), w.getPurchaseOrderId(),
                     order == null ? null : order.getOrderNo(), w.getAppointmentId(), w.getGrossWeight(),
-                    w.getTareWeight(), w.getNetWeight(), w.getWeighedAt(), w.getPhotoUrl(), w.getSource(),
-                    w.getStatus(), w.getRemark(), w.getCreatedAt());
+                    w.getTareWeight(), w.getNetWeight(), w.getWeighedAt(), sanitizePhotoUrl(w.getPhotoUrl()),
+                    w.getSource(), w.getStatus(), w.getRemark(), w.getCreatedAt());
         }).toList();
     }
 
@@ -497,12 +497,13 @@ public class WeighService {
         Map<Long, Supplier> supplierMap = supplierRepository.findAllById(
                         batches.stream().map(MaterialBatch::getSupplierId).filter(Objects::nonNull).distinct().toList())
                 .stream().collect(Collectors.toMap(Supplier::getId, Function.identity()));
-        // 批量查询库存与退货合计，避免逐批次 N+1 查询
+        // 批量查询库存与退货合计，避免逐批次 N+1 查询（均按租户过滤）
+        long tenantId = batches.get(0).getTenantId();
         List<Long> batchIds = batches.stream().map(MaterialBatch::getId).toList();
-        Map<Long, BigDecimal> stockMap = stockRepository.findByBatchIdIn(batchIds).stream()
+        Map<Long, BigDecimal> stockMap = stockRepository.findByTenantIdAndBatchIdIn(tenantId, batchIds).stream()
                 .collect(Collectors.toMap(InventoryStock::getBatchId, s -> zeroIfNull(s.getQuantity())));
         Map<Long, BigDecimal> returnedMap = returnRepository
-                .sumQuantityByBatchIds(batches.get(0).getTenantId(), batchIds).stream()
+                .sumQuantityByBatchIds(tenantId, batchIds).stream()
                 .collect(Collectors.toMap(MaterialReturnRepository.BatchReturnSum::getBatchId,
                         s -> zeroIfNull(s.getQuantity())));
         return batches.stream().map(b -> {
@@ -584,18 +585,33 @@ public class WeighService {
         if (trimmed.length() > 500) {
             throw BizException.badRequest("磅单照片地址长度不能超过 500 位");
         }
-        try {
-            URI uri = new URI(trimmed);
-            String scheme = uri.getScheme();
-            if (scheme == null
-                    || !("http".equalsIgnoreCase(scheme) || "https".equalsIgnoreCase(scheme))
-                    || uri.getHost() == null) {
-                throw BizException.badRequest("磅单照片地址仅支持 http/https 协议");
-            }
-        } catch (URISyntaxException ex) {
-            throw BizException.badRequest("磅单照片地址格式不正确");
+        if (!isSafePhotoUrl(trimmed)) {
+            throw BizException.badRequest("磅单照片地址仅支持 http/https 协议");
         }
         return trimmed;
+    }
+
+    /**
+     * 输出存量数据兜底：历史记录中若存在非 http/https 或格式非法的照片地址，按无照片处理，避免前端直链风险。
+     */
+    private String sanitizePhotoUrl(String photoUrl) {
+        String trimmed = trimToNull(photoUrl);
+        if (trimmed == null) {
+            return null;
+        }
+        return isSafePhotoUrl(trimmed) ? trimmed : null;
+    }
+
+    private boolean isSafePhotoUrl(String value) {
+        try {
+            URI uri = new URI(value);
+            String scheme = uri.getScheme();
+            return scheme != null
+                    && ("http".equalsIgnoreCase(scheme) || "https".equalsIgnoreCase(scheme))
+                    && uri.getHost() != null;
+        } catch (URISyntaxException ex) {
+            return false;
+        }
     }
 
     private BigDecimal zeroIfNull(BigDecimal value) {

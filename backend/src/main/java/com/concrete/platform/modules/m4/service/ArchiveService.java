@@ -3,6 +3,8 @@ package com.concrete.platform.modules.m4.service;
 import com.concrete.platform.common.BizException;
 import com.concrete.platform.common.PageResult;
 import com.concrete.platform.framework.security.LoginUser;
+import com.concrete.platform.modules.m3.repository.MaterialPriceRepository;
+import com.concrete.platform.modules.m3.repository.MixRecipeItemRepository;
 import com.concrete.platform.modules.m3.service.M3Constants;
 import com.concrete.platform.modules.m4.dto.ArchiveDtos.MaterialOption;
 import com.concrete.platform.modules.m4.dto.ArchiveDtos.MaterialSaveRequest;
@@ -12,8 +14,16 @@ import com.concrete.platform.modules.m4.dto.ArchiveDtos.SupplierSaveRequest;
 import com.concrete.platform.modules.m4.dto.ArchiveDtos.SupplierVo;
 import com.concrete.platform.modules.m4.entity.MaterialArchive;
 import com.concrete.platform.modules.m4.entity.Supplier;
+import com.concrete.platform.modules.m4.repository.InventoryStockRepository;
 import com.concrete.platform.modules.m4.repository.MaterialArchiveRepository;
+import com.concrete.platform.modules.m4.repository.MaterialBatchRepository;
+import com.concrete.platform.modules.m4.repository.MaterialIssueRepository;
+import com.concrete.platform.modules.m4.repository.MaterialReturnRepository;
+import com.concrete.platform.modules.m4.repository.PurchaseOrderRepository;
+import com.concrete.platform.modules.m4.repository.StockLedgerRepository;
+import com.concrete.platform.modules.m4.repository.StocktakeRepository;
 import com.concrete.platform.modules.m4.repository.SupplierRepository;
+import com.concrete.platform.modules.m4.repository.WeighRecordRepository;
 import com.concrete.platform.modules.system.SystemConstants;
 import jakarta.persistence.criteria.Predicate;
 import org.springframework.data.domain.Page;
@@ -33,13 +43,43 @@ public class ArchiveService {
 
     private final SupplierRepository supplierRepository;
     private final MaterialArchiveRepository materialRepository;
+    private final PurchaseOrderRepository purchaseOrderRepository;
+    private final WeighRecordRepository weighRecordRepository;
+    private final MaterialBatchRepository batchRepository;
+    private final InventoryStockRepository stockRepository;
+    private final StockLedgerRepository ledgerRepository;
+    private final MaterialIssueRepository issueRepository;
+    private final StocktakeRepository stocktakeRepository;
+    private final MaterialReturnRepository returnRepository;
+    private final MixRecipeItemRepository recipeItemRepository;
+    private final MaterialPriceRepository materialPriceRepository;
     private final M4ScopeService scopeService;
 
     public ArchiveService(SupplierRepository supplierRepository,
                           MaterialArchiveRepository materialRepository,
+                          PurchaseOrderRepository purchaseOrderRepository,
+                          WeighRecordRepository weighRecordRepository,
+                          MaterialBatchRepository batchRepository,
+                          InventoryStockRepository stockRepository,
+                          StockLedgerRepository ledgerRepository,
+                          MaterialIssueRepository issueRepository,
+                          StocktakeRepository stocktakeRepository,
+                          MaterialReturnRepository returnRepository,
+                          MixRecipeItemRepository recipeItemRepository,
+                          MaterialPriceRepository materialPriceRepository,
                           M4ScopeService scopeService) {
         this.supplierRepository = supplierRepository;
         this.materialRepository = materialRepository;
+        this.purchaseOrderRepository = purchaseOrderRepository;
+        this.weighRecordRepository = weighRecordRepository;
+        this.batchRepository = batchRepository;
+        this.stockRepository = stockRepository;
+        this.ledgerRepository = ledgerRepository;
+        this.issueRepository = issueRepository;
+        this.stocktakeRepository = stocktakeRepository;
+        this.returnRepository = returnRepository;
+        this.recipeItemRepository = recipeItemRepository;
+        this.materialPriceRepository = materialPriceRepository;
         this.scopeService = scopeService;
     }
 
@@ -204,12 +244,22 @@ public class ArchiveService {
         long tenantId = scopeService.tenantId();
         MaterialArchive material = requireMaterial(id, current);
         String name = request.materialName().trim();
+        String newUnit = StringUtils.hasText(request.unit()) ? request.unit().trim() : "吨";
         if (materialRepository.existsByTenantIdAndSiteIdAndMaterialNameAndIdNot(tenantId, material.getSiteId(), name, id)) {
             throw BizException.conflict("本站点已存在同名材料档案：" + name);
         }
+        // 改名引用一致性：M3 配方明细/材料单价按材料名称引用，改名会导致历史配方与单价失配，存在引用时禁止改名
+        if (!name.equals(material.getMaterialName()) && isReferencedByName(tenantId, material)) {
+            throw BizException.badRequest("材料已被 M3 配方或材料单价引用，不能修改材料名称");
+        }
+        // 改单位引用一致性：已有业务单据/库存或 M3 引用时数量口径与倒冲换算会失真，禁止修改计量单位
+        if (!newUnit.equals(material.getUnit())
+                && (hasBusinessReferences(tenantId, id) || isReferencedByName(tenantId, material))) {
+            throw BizException.badRequest("材料已有业务单据、库存或 M3 引用，不能修改计量单位");
+        }
         material.setMaterialName(name);
         material.setMaterialCode(trimToNull(request.materialCode()));
-        material.setUnit(StringUtils.hasText(request.unit()) ? request.unit().trim() : "吨");
+        material.setUnit(newUnit);
         material.setMaterialType(validateMaterialType(request.materialType()));
         material.setSafetyStock(request.safetyStock() == null ? BigDecimal.ZERO : request.safetyStock());
         material.setStatus(validateStatus(request.status()));
@@ -217,6 +267,24 @@ public class ArchiveService {
         material.setUpdatedBy(current.getId());
         materialRepository.save(material);
         return toMaterialVo(material);
+    }
+
+    private boolean isReferencedByName(long tenantId, MaterialArchive material) {
+        return recipeItemRepository.countBySiteAndMaterialName(tenantId, material.getSiteId(),
+                material.getMaterialName()) > 0
+                || materialPriceRepository.existsByTenantIdAndSiteIdAndMaterialName(tenantId, material.getSiteId(),
+                material.getMaterialName());
+    }
+
+    private boolean hasBusinessReferences(long tenantId, Long materialId) {
+        return purchaseOrderRepository.existsByTenantIdAndMaterialId(tenantId, materialId)
+                || weighRecordRepository.existsByTenantIdAndMaterialId(tenantId, materialId)
+                || batchRepository.existsByTenantIdAndMaterialId(tenantId, materialId)
+                || stockRepository.existsByTenantIdAndMaterialId(tenantId, materialId)
+                || ledgerRepository.existsByTenantIdAndMaterialId(tenantId, materialId)
+                || issueRepository.existsByTenantIdAndMaterialId(tenantId, materialId)
+                || stocktakeRepository.existsByTenantIdAndMaterialId(tenantId, materialId)
+                || returnRepository.existsByTenantIdAndMaterialId(tenantId, materialId);
     }
 
     public Supplier requireSupplier(Long id, LoginUser current) {

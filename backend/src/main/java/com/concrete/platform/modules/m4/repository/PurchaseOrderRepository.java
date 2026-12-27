@@ -10,4 +10,5 @@ public interface PurchaseOrderRepository extends JpaRepository<PurchaseOrder, Lo
         JpaSpecificationExecutor<PurchaseOrder> {
     Optional<PurchaseOrder> findByIdAndTenantId(Long id, Long tenantId);
     boolean existsByTenantIdAndOrderNo(Long tenantId, String orderNo);
+    boolean existsByTenantIdAndMaterialId(Long tenantId, Long materialId);
 }

@@ -1,6 +1,7 @@
 package com.concrete.platform.modules.m4.dto;
 
 import jakarta.validation.constraints.DecimalMin;
+import jakarta.validation.constraints.Digits;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Size;
 
@@ -20,9 +21,11 @@ public final class PurchaseDtos {
             Long materialId,
             @NotNull(message = "采购数量不能为空")
             @DecimalMin(value = "0.001", message = "采购数量必须大于 0")
+            @Digits(integer = 11, fraction = 3, message = "采购数量最多 11 位整数、3 位小数")
             BigDecimal quantity,
             @NotNull(message = "采购单价不能为空")
             @DecimalMin(value = "0", message = "采购单价不能为负数")
+            @Digits(integer = 12, fraction = 2, message = "采购单价最多 12 位整数、2 位小数")
             BigDecimal unitPrice,
             @NotNull(message = "下单日期不能为空")
             LocalDate orderDate,

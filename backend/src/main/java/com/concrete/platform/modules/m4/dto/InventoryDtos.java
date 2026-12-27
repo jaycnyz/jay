@@ -67,6 +67,7 @@ public final class InventoryDtos {
             Long batchId,
             @NotNull(message = "领用数量不能为空")
             @DecimalMin(value = "0.001", message = "领用数量必须大于 0")
+            @Digits(integer = 11, fraction = 3, message = "领用数量最多 11 位整数、3 位小数")
             BigDecimal quantity,
             Instant occurredAt,
             @Size(max = 500, message = "备注长度不能超过 500 位")
@@ -99,6 +100,7 @@ public final class InventoryDtos {
             String materialName,
             @NotNull(message = "实际用量不能为空")
             @DecimalMin(value = "0", message = "实际用量不能为负数")
+            @Digits(integer = 11, fraction = 3, message = "实际用量最多 11 位整数、3 位小数")
             BigDecimal actualQuantity
     ) {
     }
@@ -143,6 +145,7 @@ public final class InventoryDtos {
             Long batchId,
             @NotNull(message = "实盘数量不能为空")
             @DecimalMin(value = "0", message = "实盘数量不能为负数")
+            @Digits(integer = 11, fraction = 3, message = "实盘数量最多 11 位整数、3 位小数")
             BigDecimal countedQuantity,
             @NotNull(message = "盘点日期不能为空")
             LocalDate stocktakeDate,
@@ -175,6 +178,7 @@ public final class InventoryDtos {
             Long batchId,
             @NotNull(message = "损耗数量不能为空")
             @DecimalMin(value = "0.001", message = "损耗数量必须大于 0")
+            @Digits(integer = 11, fraction = 3, message = "损耗数量最多 11 位整数、3 位小数")
             BigDecimal quantity,
             Instant occurredAt,
             @Size(max = 500, message = "损耗原因长度不能超过 500 位")
@@ -186,7 +190,7 @@ public final class InventoryDtos {
             @NotNull(message = "批次不能为空")
             Long batchId,
             @DecimalMin(value = "0.001", message = "退货数量必须大于 0")
-            @Digits(integer = 11, fraction = 3, message = "退货数量最多 3 位小数")
+            @Digits(integer = 11, fraction = 3, message = "退货数量最多 11 位整数、3 位小数")
             BigDecimal quantity,
             @Size(max = 500, message = "退货原因长度不能超过 500 位")
             String reason,

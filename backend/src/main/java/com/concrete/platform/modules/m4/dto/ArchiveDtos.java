@@ -1,6 +1,7 @@
 package com.concrete.platform.modules.m4.dto;
 
 import jakarta.validation.constraints.DecimalMin;
+import jakarta.validation.constraints.Digits;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.Size;
 
@@ -61,6 +62,7 @@ public final class ArchiveDtos {
             @Size(max = 32, message = "材料类别长度不能超过 32 位")
             String materialType,
             @DecimalMin(value = "0", message = "安全库存不能为负数")
+            @Digits(integer = 11, fraction = 3, message = "安全库存最多 11 位整数、3 位小数")
             BigDecimal safetyStock,
             String status,
             @Size(max = 500, message = "备注长度不能超过 500 位")

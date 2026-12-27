@@ -10,6 +10,7 @@ import com.concrete.platform.modules.m2.repository.ProductionTaskRepository;
 import com.concrete.platform.modules.m3.entity.MixRecipe;
 import com.concrete.platform.modules.m3.entity.MixRecipeItem;
 import com.concrete.platform.modules.m3.entity.MixRecipeVersion;
+import com.concrete.platform.modules.m3.service.M3Constants;
 import com.concrete.platform.modules.m3.repository.MixRecipeItemRepository;
 import com.concrete.platform.modules.m3.repository.MixRecipeRepository;
 import com.concrete.platform.modules.m3.repository.MixRecipeVersionRepository;
@@ -312,6 +313,10 @@ public class StockService {
         }
         MixRecipeVersion version = recipeVersionRepository.findByIdAndTenantId(task.getRecipeVersionId(), tenantId)
                 .orElseThrow(() -> BizException.notFound("配方版本不存在"));
+        // 任务绑定版本口径：绑定时有效即可（含当前生效、或曾生效后失效）；草稿、待审、从未生效的版本拒绝倒冲
+        if (!M3Constants.isVersionUsableForBoundTask(version.getStatus(), version.getEffectiveAt())) {
+            throw BizException.badRequest("任务绑定的配方版本无效或从未生效，不执行倒冲");
+        }
         MixRecipe recipe = recipeRepository.findByIdAndTenantId(version.getRecipeId(), tenantId)
                 .orElseThrow(() -> BizException.notFound("配方不存在"));
         if (!recipe.getSiteId().equals(task.getSiteId())) {

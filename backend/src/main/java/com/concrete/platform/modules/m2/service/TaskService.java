@@ -195,7 +195,7 @@ public class TaskService {
         task.setTruckVolume(truckVolume);
         task.setTruckCount(truckCount);
         task.setRecipeVersionPlaceholder(trimToNull(request.recipeVersionPlaceholder()));
-        task.setRecipeVersionId(resolveRecipeVersionId(request.recipeVersionId(), order, current));
+        task.setRecipeVersionId(resolveRecipeVersionId(request.recipeVersionId(), null, order, current));
         task.setStatus(DRAFT);
         task.setRemark(trimToNull(request.remark()));
         task.setCreatedBy(current.getId());
@@ -243,29 +243,39 @@ public class TaskService {
         task.setTruckVolume(truckVolume);
         task.setTruckCount(truckCount);
         task.setRecipeVersionPlaceholder(trimToNull(request.recipeVersionPlaceholder()));
-        task.setRecipeVersionId(resolveRecipeVersionId(request.recipeVersionId(), order, current));
+        task.setRecipeVersionId(resolveRecipeVersionId(request.recipeVersionId(), task.getRecipeVersionId(),
+                order, current));
         task.setRemark(trimToNull(request.remark()));
         task.setUpdatedBy(current.getId());
         taskRepository.save(task);
         return withWarnings(toVoList(List.of(task)).get(0), warnings);
     }
 
-    private Long resolveRecipeVersionId(Long recipeVersionId, BizOrder order, LoginUser current) {
+    private Long resolveRecipeVersionId(Long recipeVersionId, Long boundVersionId, BizOrder order,
+                                        LoginUser current) {
         if (recipeVersionId == null) {
             return null;
         }
         long tenantId = scopeService.tenantId();
         MixRecipeVersion version = recipeVersionRepository.findByIdAndTenantId(recipeVersionId, tenantId)
                 .orElseThrow(() -> BizException.notFound("配方版本不存在"));
-        if (!M3Constants.VERSION_EFFECTIVE.equals(version.getStatus())) {
-            throw BizException.badRequest("仅已生效（EFFECTIVE）的配方版本可绑定任务单");
-        }
         MixRecipe recipe = recipeRepository.findByIdAndTenantId(version.getRecipeId(), tenantId)
                 .orElseThrow(() -> BizException.notFound("配方不存在"));
         if (!recipe.getSiteId().equals(order.getSiteId())) {
             throw BizException.badRequest("配方版本与订单不属于同一站点");
         }
         m3ScopeService.assertSiteAccess(current, recipe.getSiteId());
+        if (Objects.equals(recipeVersionId, boundVersionId)) {
+            // 任务已绑定的版本：绑定时有效即可继续调整，不因版本后续失效而阻断
+            if (!M3Constants.isVersionUsableForBoundTask(version.getStatus(), version.getEffectiveAt())) {
+                throw BizException.badRequest("任务绑定的配方版本无效或从未生效，请重新绑定生效版本");
+            }
+            return version.getId();
+        }
+        // 新绑定仅允许当前生效版本
+        if (!M3Constants.VERSION_EFFECTIVE.equals(version.getStatus())) {
+            throw BizException.badRequest("仅已生效（EFFECTIVE）的配方版本可绑定任务单");
+        }
         return version.getId();
     }
 

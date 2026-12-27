@@ -6,4 +6,5 @@ import org.springframework.data.jpa.repository.JpaSpecificationExecutor;
 
 public interface StocktakeRepository extends JpaRepository<Stocktake, Long>, JpaSpecificationExecutor<Stocktake> {
     boolean existsByTenantIdAndStocktakeNo(Long tenantId, String stocktakeNo);
+    boolean existsByTenantIdAndMaterialId(Long tenantId, Long materialId);
 }

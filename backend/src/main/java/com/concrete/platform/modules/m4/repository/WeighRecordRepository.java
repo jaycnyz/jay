@@ -10,4 +10,5 @@ public interface WeighRecordRepository extends JpaRepository<WeighRecord, Long>,
         JpaSpecificationExecutor<WeighRecord> {
     Optional<WeighRecord> findByIdAndTenantId(Long id, Long tenantId);
     boolean existsByTenantIdAndBillNo(Long tenantId, String billNo);
+    boolean existsByTenantIdAndMaterialId(Long tenantId, Long materialId);
 }

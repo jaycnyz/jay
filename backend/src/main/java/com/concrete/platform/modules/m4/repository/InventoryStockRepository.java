@@ -14,7 +14,8 @@ import java.util.Optional;
 public interface InventoryStockRepository extends JpaRepository<InventoryStock, Long> {
     List<InventoryStock> findByTenantIdAndSiteIdAndMaterialIdOrderByBatchIdAsc(Long tenantId, Long siteId,
                                                                               Long materialId);
-    List<InventoryStock> findByBatchIdIn(Collection<Long> batchIds);
+    List<InventoryStock> findByTenantIdAndBatchIdIn(Long tenantId, Collection<Long> batchIds);
+    boolean existsByTenantIdAndMaterialId(Long tenantId, Long materialId);
 
     /**
      * 悲观写锁查询批次库存：用于出库/入库/盘点/退货等库存变更，防止并发超扣与覆盖。

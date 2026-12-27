@@ -164,6 +164,16 @@ public class PurchaseService {
         order.setStatus("CANCELLED");
         order.setUpdatedBy(current.getId());
         orderRepository.save(order);
+        // 取消采购订单时同步取消其待预约到货的预约，避免遗留无法处理的预约单
+        List<ArrivalAppointment> plannedAppointments = appointmentRepository
+                .findByTenantIdAndPurchaseOrderIdAndStatus(order.getTenantId(), order.getId(), "PLANNED");
+        if (!plannedAppointments.isEmpty()) {
+            for (ArrivalAppointment appointment : plannedAppointments) {
+                appointment.setStatus("CANCELLED");
+                appointment.setUpdatedBy(current.getId());
+            }
+            appointmentRepository.saveAll(plannedAppointments);
+        }
         return toPurchaseVoList(List.of(order)).get(0);
     }
 

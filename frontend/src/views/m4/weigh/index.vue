@@ -34,7 +34,9 @@
             </el-table-column>
             <el-table-column label="磅单照片" width="95">
               <template #default="{ row }">
-                <el-link v-if="row.photoUrl" :href="row.photoUrl" target="_blank" type="primary">查看</el-link>
+                <el-link v-if="safePhotoUrl(row.photoUrl)" :href="safePhotoUrl(row.photoUrl)" target="_blank"
+                  rel="noopener noreferrer" type="primary">查看</el-link>
+                <span v-else-if="row.photoUrl">地址无效</span>
                 <span v-else>-</span>
               </template>
             </el-table-column>
@@ -422,6 +424,12 @@ function weighStatusLabel(status: string): string {
   if (status === 'INBOUND') return '已入库'
   if (status === 'RETURNED') return '已退货'
   return '已过磅'
+}
+// 前端直链兜底：仅 http/https 地址渲染为可点击链接
+function safePhotoUrl(url?: string): string {
+  if (!url) return ''
+  const trimmed = url.trim()
+  return /^https?:\/\//i.test(trimmed) ? trimmed : ''
 }
 function weighStatusTag(status: string): 'primary' | 'success' | 'info' | 'warning' | 'danger' {
   if (status === 'INBOUND') return 'success'

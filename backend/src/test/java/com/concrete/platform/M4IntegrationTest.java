@@ -2,7 +2,9 @@ package com.concrete.platform;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.MediaType;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.web.servlet.MvcResult;
 
 import java.math.BigDecimal;
@@ -28,6 +30,9 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 class M4IntegrationTest extends AbstractIntegrationTest {
 
     private static final long SITE_ONE_ID = 2L;
+
+    @Autowired
+    private JdbcTemplate jdbcTemplate;
 
     @Test
     void supplierMaterialPurchaseAppointmentWeighInboundFlow() throws Exception {
@@ -868,6 +873,393 @@ class M4IntegrationTest extends AbstractIntegrationTest {
         mockMvc.perform(get("/api/m4/materials").header("Authorization", bearer(noPermToken)))
                 .andExpect(status().isForbidden())
                 .andExpect(jsonPath("$.code").value(40300));
+    }
+
+    @Test
+    void expiredBoundVersionAllowsTaskUpdateAndBackflush() throws Exception {
+        String adminToken = loginAsAdmin();
+        String suffix = uniqueSuffix();
+        long supplierId = createSupplier(adminToken, "SUP-EXP-" + suffix, "失效版本供应商", null);
+        long itemId = createInspectionItem(adminToken, "失效版本快检-" + suffix, null, null);
+        long cementId = createMaterial(adminToken, "水泥-" + suffix, "CEMENT", "吨", 0, null);
+        long sandId = createMaterial(adminToken, "砂-" + suffix, "SAND", "吨", 0, null);
+        long waterId = createMaterial(adminToken, "水-" + suffix, "WATER", "吨", 0, null);
+        createInboundBatch(adminToken, cementId, supplierId, 20, itemId);
+        createInboundBatch(adminToken, sandId, supplierId, 30, itemId);
+        createInboundBatch(adminToken, waterId, supplierId, 10, itemId);
+        long versionId = prepareApprovedRecipe(adminToken, suffix);
+        long lineId = createLine(adminToken, "LINE-M4E-" + suffix);
+        long orderId = prepareConfirmedOrder(adminToken, suffix);
+        long taskId = createTask(adminToken, orderId, lineId, versionId, "2031-07-05");
+
+        // 绑定后配方版本失效：版本选项仍返回完整信息（供任务列表显示）
+        mockMvc.perform(post("/api/m3/recipe-versions/" + versionId + "/expire")
+                        .header("Authorization", bearer(adminToken)))
+                .andExpect(status().isOk());
+        MvcResult options = mockMvc.perform(get("/api/m3/recipe-versions/options")
+                        .header("Authorization", bearer(adminToken)))
+                .andExpect(status().isOk())
+                .andReturn();
+        JsonNode expiredOption = null;
+        for (JsonNode option : readBody(options).path("data")) {
+            if (option.path("versionId").asLong() == versionId) {
+                expiredOption = option;
+            }
+        }
+        assertThat(expiredOption).isNotNull();
+        assertThat(expiredOption.path("status").asText()).isEqualTo("EXPIRED");
+        assertThat(expiredOption.path("recipeName").asText()).isNotBlank();
+        assertThat(expiredOption.path("recipeCode").asText()).isNotBlank();
+        assertThat(expiredOption.path("versionNo").asInt()).isEqualTo(1);
+
+        // 存量绑定版本失效后，任务调整仍可保存（不因版本后续失效而阻断）
+        Map<String, Object> updatePayload = taskPayload(orderId, lineId, versionId, "2031-07-05");
+        updatePayload.remove("orderId");
+        updatePayload.put("volume", 10);
+        mockMvc.perform(put("/api/m2/tasks/" + taskId)
+                        .header("Authorization", bearer(adminToken))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json(updatePayload)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.recipeVersionId").value(versionId));
+
+        // 失效版本仍可按任务方量倒冲扣库存（绑定时有效即可）
+        mockMvc.perform(post("/api/m4/inventory/backflush")
+                        .header("Authorization", bearer(adminToken))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json(Map.of("taskId", taskId, "remark", "失效版本倒冲"))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.issues.length()").value(3));
+        assertStock(adminToken, "水泥-" + suffix, 17.0);
+        assertStock(adminToken, "砂-" + suffix, 22.5);
+        assertStock(adminToken, "水-" + suffix, 8.4);
+    }
+
+    @Test
+    void invalidBoundVersionRejectedForUpdateAndBackflush() throws Exception {
+        String adminToken = loginAsAdmin();
+        String suffix = uniqueSuffix();
+        long lineId = createLine(adminToken, "LINE-M4I-" + suffix);
+        long orderId = prepareConfirmedOrder(adminToken, suffix);
+        MvcResult recipeResult = mockMvc.perform(post("/api/m3/recipes")
+                        .header("Authorization", bearer(adminToken))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json(Map.of(
+                                "code", "REC-M4I-" + suffix,
+                                "name", "异常绑定校验配方",
+                                "strengthGrade", "C30",
+                                "status", "ENABLED",
+                                "items", List.of(Map.of(
+                                        "materialName", "水泥-" + suffix,
+                                        "materialType", "CEMENT",
+                                        "theoreticalDosage", 300,
+                                        "moistureContent", 0,
+                                        "lossRate", 0
+                                ))
+                        ))))
+                .andExpect(status().isOk())
+                .andReturn();
+        long draftVersionId = readBody(recipeResult).path("data").path("versions").get(0).path("id").asLong();
+        long legacyTaskId = createTask(adminToken, orderId, lineId, null, "2031-07-06");
+
+        // 存量异常绑定：任务直接绑定草稿版本 → 调整与倒冲均拒绝
+        jdbcTemplate.update("update biz_production_task set recipe_version_id = ? where id = ?",
+                draftVersionId, legacyTaskId);
+        Map<String, Object> updatePayload = taskPayload(orderId, lineId, draftVersionId, "2031-07-06");
+        updatePayload.remove("orderId");
+        updatePayload.put("volume", 10);
+        mockMvc.perform(put("/api/m2/tasks/" + legacyTaskId)
+                        .header("Authorization", bearer(adminToken))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json(updatePayload)))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.message").value(org.hamcrest.Matchers.containsString("无效或从未生效")));
+        mockMvc.perform(post("/api/m4/inventory/backflush")
+                        .header("Authorization", bearer(adminToken))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json(Map.of("taskId", legacyTaskId))))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.message").value(org.hamcrest.Matchers.containsString("不执行倒冲")));
+
+        // 伪造版本 ID → 404
+        jdbcTemplate.update("update biz_production_task set recipe_version_id = ? where id = ?",
+                999999999L, legacyTaskId);
+        updatePayload.put("recipeVersionId", 999999999L);
+        mockMvc.perform(put("/api/m2/tasks/" + legacyTaskId)
+                        .header("Authorization", bearer(adminToken))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json(updatePayload)))
+                .andExpect(status().isNotFound());
+        mockMvc.perform(post("/api/m4/inventory/backflush")
+                        .header("Authorization", bearer(adminToken))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json(Map.of("taskId", legacyTaskId))))
+                .andExpect(status().isNotFound());
+
+        // 从未生效的 EXPIRED 版本（effective_at 为空）→ 同样拒绝
+        jdbcTemplate.update("update biz_mix_recipe_version set status = 'EXPIRED', effective_at = null where id = ?",
+                draftVersionId);
+        jdbcTemplate.update("update biz_production_task set recipe_version_id = ? where id = ?",
+                draftVersionId, legacyTaskId);
+        updatePayload.put("recipeVersionId", draftVersionId);
+        mockMvc.perform(put("/api/m2/tasks/" + legacyTaskId)
+                        .header("Authorization", bearer(adminToken))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json(updatePayload)))
+                .andExpect(status().isBadRequest());
+        mockMvc.perform(post("/api/m4/inventory/backflush")
+                        .header("Authorization", bearer(adminToken))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json(Map.of("taskId", legacyTaskId))))
+                .andExpect(status().isBadRequest());
+    }
+
+    @Test
+    void numericPrecisionValidationRejectsExcessDigits() throws Exception {
+        String adminToken = loginAsAdmin();
+        String suffix = uniqueSuffix();
+        long supplierId = createSupplier(adminToken, "SUP-NUM-" + suffix, "精度校验供应商", null);
+
+        // 安全库存超过 3 位小数
+        mockMvc.perform(post("/api/m4/materials")
+                        .header("Authorization", bearer(adminToken))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json(materialPayload("精度校验材料-" + suffix, "CEMENT", "吨", 1.2345, null))))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.message").value(org.hamcrest.Matchers.containsString("3 位小数")));
+        long materialId = createMaterial(adminToken, "精度校验材料-" + suffix, "CEMENT", "吨", 0, null);
+
+        // 采购数量 3 位小数、采购单价 2 位小数
+        mockMvc.perform(post("/api/m4/purchase-orders")
+                        .header("Authorization", bearer(adminToken))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json(Map.of(
+                                "supplierId", supplierId,
+                                "materialId", materialId,
+                                "quantity", new BigDecimal("1.2345"),
+                                "unitPrice", 400,
+                                "orderDate", "2026-12-27"
+                        ))))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.message").value(org.hamcrest.Matchers.containsString("3 位小数")));
+        mockMvc.perform(post("/api/m4/purchase-orders")
+                        .header("Authorization", bearer(adminToken))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json(Map.of(
+                                "supplierId", supplierId,
+                                "materialId", materialId,
+                                "quantity", 1,
+                                "unitPrice", new BigDecimal("1.234"),
+                                "orderDate", "2026-12-27"
+                        ))))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.message").value(org.hamcrest.Matchers.containsString("2 位小数")));
+
+        // 过磅重量超过 3 位小数
+        mockMvc.perform(post("/api/m4/weighbills")
+                        .header("Authorization", bearer(adminToken))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json(weighPayload(materialId, supplierId, null, null,
+                                "京P00001", 10.1234, 1, 9.1234, "2026-12-27T02:00:00Z", null))))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.message").value(org.hamcrest.Matchers.containsString("3 位小数")));
+
+        // 检验含水率、领用/损耗/盘点数量超过 3 位小数
+        long itemId = createInspectionItem(adminToken, "精度校验快检-" + suffix, null, null);
+        long weighId = createWeigh(adminToken, materialId, supplierId, 10, null, null, "京P00002", null);
+        mockMvc.perform(post("/api/m4/inspections")
+                        .header("Authorization", bearer(adminToken))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json(Map.of(
+                                "weighRecordId", weighId,
+                                "moistureContent", new BigDecimal("0.1234"),
+                                "conclusion", "PASS",
+                                "items", List.of(Map.of("itemId", itemId, "resultValue", "合格", "qualified", true))
+                        ))))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.message").value(org.hamcrest.Matchers.containsString("3 位小数")));
+        long batchId = createInboundBatch(adminToken, materialId, supplierId, 10, itemId);
+        mockMvc.perform(post("/api/m4/inventory/issues")
+                        .header("Authorization", bearer(adminToken))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json(Map.of("materialId", materialId, "quantity", new BigDecimal("1.2345")))))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.message").value(org.hamcrest.Matchers.containsString("3 位小数")));
+        mockMvc.perform(post("/api/m4/inventory/loss")
+                        .header("Authorization", bearer(adminToken))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json(Map.of("batchId", batchId, "quantity", new BigDecimal("1.2345")))))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.message").value(org.hamcrest.Matchers.containsString("3 位小数")));
+        mockMvc.perform(post("/api/m4/stocktakes")
+                        .header("Authorization", bearer(adminToken))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json(Map.of(
+                                "batchId", batchId,
+                                "countedQuantity", new BigDecimal("1.2345"),
+                                "stocktakeDate", "2026-12-27"
+                        ))))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.message").value(org.hamcrest.Matchers.containsString("3 位小数")));
+    }
+
+    @Test
+    void legacyUnsafePhotoUrlIsSanitizedAndHttpsAllowed() throws Exception {
+        String adminToken = loginAsAdmin();
+        String suffix = uniqueSuffix();
+        long supplierId = createSupplier(adminToken, "SUP-URL-" + suffix, "照片校验供应商", null);
+        long materialId = createMaterial(adminToken, "照片校验材料-" + suffix, "CEMENT", "吨", 0, null);
+
+        // https 协议允许入库
+        mockMvc.perform(post("/api/m4/weighbills")
+                        .header("Authorization", bearer(adminToken))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json(weighPayload(materialId, supplierId, null, null,
+                                "京U00001", 20, 10, 10, "2026-12-27T02:00:00Z", "https://example.com/photo.jpg"))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.photoUrl").value("https://example.com/photo.jpg"));
+
+        // 模拟存量非法数据：读取时按无照片兜底返回，不影响列表访问
+        MvcResult legacyWeigh = mockMvc.perform(post("/api/m4/weighbills")
+                        .header("Authorization", bearer(adminToken))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json(weighPayload(materialId, supplierId, null, null,
+                                "京U00002", 20, 10, 10, "2026-12-27T02:00:00Z", "http://photo/legacy.jpg"))))
+                .andExpect(status().isOk())
+                .andReturn();
+        long legacyWeighId = readBody(legacyWeigh).path("data").path("id").asLong();
+        String billNo = readBody(legacyWeigh).path("data").path("billNo").asText();
+        jdbcTemplate.update("update biz_weigh_record set photo_url = ? where id = ?",
+                "javascript:alert(1)", legacyWeighId);
+        MvcResult listResult = mockMvc.perform(get("/api/m4/weighbills").param("keyword", billNo)
+                        .header("Authorization", bearer(adminToken)))
+                .andExpect(status().isOk())
+                .andReturn();
+        JsonNode row = readBody(listResult).path("data").path("list").get(0);
+        assertThat(row.path("photoUrl").isMissingNode() || row.path("photoUrl").isNull()).isTrue();
+    }
+
+    @Test
+    void cancelPurchaseOrderCancelsPlannedAppointments() throws Exception {
+        String adminToken = loginAsAdmin();
+        String suffix = uniqueSuffix();
+        long supplierId = createSupplier(adminToken, "SUP-CAN-" + suffix, "取消订单供应商", null);
+        long materialId = createMaterial(adminToken, "取消订单材料-" + suffix, "CEMENT", "吨", 0, null);
+        MvcResult poResult = mockMvc.perform(post("/api/m4/purchase-orders")
+                        .header("Authorization", bearer(adminToken))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json(Map.of(
+                                "supplierId", supplierId,
+                                "materialId", materialId,
+                                "quantity", 50,
+                                "unitPrice", 420,
+                                "orderDate", "2026-12-27"
+                        ))))
+                .andExpect(status().isOk())
+                .andReturn();
+        long poId = readBody(poResult).path("data").path("id").asLong();
+        mockMvc.perform(post("/api/m4/purchase-orders/" + poId + "/confirm")
+                        .header("Authorization", bearer(adminToken)))
+                .andExpect(status().isOk());
+        MvcResult appointmentResult = mockMvc.perform(post("/api/m4/arrival-appointments")
+                        .header("Authorization", bearer(adminToken))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json(Map.of(
+                                "purchaseOrderId", poId,
+                                "appointmentTime", "2026-12-28T02:00:00Z",
+                                "vehicleNo", "京C00001"
+                        ))))
+                .andExpect(status().isOk())
+                .andReturn();
+        long appointmentId = readBody(appointmentResult).path("data").path("id").asLong();
+
+        mockMvc.perform(post("/api/m4/purchase-orders/" + poId + "/cancel")
+                        .header("Authorization", bearer(adminToken)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.status").value("CANCELLED"));
+        mockMvc.perform(get("/api/m4/arrival-appointments").param("purchaseOrderId", String.valueOf(poId))
+                        .header("Authorization", bearer(adminToken)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.list[0].status").value("CANCELLED"));
+        // 已随订单取消的预约不可再单独取消或用于过磅
+        mockMvc.perform(post("/api/m4/arrival-appointments/" + appointmentId + "/cancel")
+                        .header("Authorization", bearer(adminToken)))
+                .andExpect(status().isBadRequest());
+        mockMvc.perform(post("/api/m4/weighbills")
+                        .header("Authorization", bearer(adminToken))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json(weighPayload(materialId, supplierId, poId, appointmentId,
+                                "京C00001", 20, 10, 10, "2026-12-28T02:10:00Z", null))))
+                .andExpect(status().isBadRequest());
+    }
+
+    @Test
+    void materialRenameAndUnitChangeRespectReferences() throws Exception {
+        String adminToken = loginAsAdmin();
+        String suffix = uniqueSuffix();
+        long supplierId = createSupplier(adminToken, "SUP-REN-" + suffix, "改名供应商", null);
+
+        // 仅被 M4 单据引用：允许改名（各列表按 materialId 动态取最新名称），禁止改单位
+        long m4MaterialId = createMaterial(adminToken, "可改名材料-" + suffix, "CEMENT", "吨", 5, null);
+        mockMvc.perform(post("/api/m4/purchase-orders")
+                        .header("Authorization", bearer(adminToken))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json(Map.of(
+                                "supplierId", supplierId,
+                                "materialId", m4MaterialId,
+                                "quantity", 10,
+                                "unitPrice", 400,
+                                "orderDate", "2026-12-27"
+                        ))))
+                .andExpect(status().isOk());
+        mockMvc.perform(put("/api/m4/materials/" + m4MaterialId)
+                        .header("Authorization", bearer(adminToken))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json(materialPayload("改名后材料-" + suffix, "CEMENT", "吨", 5, null))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.materialName").value("改名后材料-" + suffix));
+        mockMvc.perform(get("/api/m4/purchase-orders").param("materialId", String.valueOf(m4MaterialId))
+                        .header("Authorization", bearer(adminToken)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.list[0].materialName").value("改名后材料-" + suffix));
+        mockMvc.perform(put("/api/m4/materials/" + m4MaterialId)
+                        .header("Authorization", bearer(adminToken))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json(materialPayload("改名后材料-" + suffix, "CEMENT", "千克", 5, null))))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.message").value(org.hamcrest.Matchers.containsString("计量单位")));
+
+        // 被 M3 配方引用：改名与改单位均拒绝，避免配方名称/倒冲换算失配
+        long m3MaterialId = createMaterial(adminToken, "配方材料-" + suffix, "SAND", "吨", 0, null);
+        mockMvc.perform(post("/api/m3/recipes")
+                        .header("Authorization", bearer(adminToken))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json(Map.of(
+                                "code", "REC-M4R-" + suffix,
+                                "name", "改名引用校验配方",
+                                "strengthGrade", "C30",
+                                "status", "ENABLED",
+                                "items", List.of(Map.of(
+                                        "materialName", "配方材料-" + suffix,
+                                        "materialType", "SAND",
+                                        "theoreticalDosage", 700,
+                                        "moistureContent", 0,
+                                        "lossRate", 0
+                                ))
+                        ))))
+                .andExpect(status().isOk());
+        mockMvc.perform(put("/api/m4/materials/" + m3MaterialId)
+                        .header("Authorization", bearer(adminToken))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json(materialPayload("配方材料改名-" + suffix, "SAND", "吨", 0, null))))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.message").value(org.hamcrest.Matchers.containsString("不能修改材料名称")));
+        mockMvc.perform(put("/api/m4/materials/" + m3MaterialId)
+                        .header("Authorization", bearer(adminToken))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json(materialPayload("配方材料-" + suffix, "SAND", "千克", 0, null))))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.message").value(org.hamcrest.Matchers.containsString("计量单位")));
     }
 
     // ---------- helpers ----------

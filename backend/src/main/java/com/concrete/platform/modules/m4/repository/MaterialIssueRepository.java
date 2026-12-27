@@ -11,4 +11,5 @@ public interface MaterialIssueRepository extends JpaRepository<MaterialIssue, Lo
     Optional<MaterialIssue> findByIdAndTenantId(Long id, Long tenantId);
     boolean existsByTenantIdAndIssueNo(Long tenantId, String issueNo);
     boolean existsByTenantIdAndTaskIdAndIssueType(Long tenantId, Long taskId, String issueType);
+    boolean existsByTenantIdAndMaterialId(Long tenantId, Long materialId);
 }

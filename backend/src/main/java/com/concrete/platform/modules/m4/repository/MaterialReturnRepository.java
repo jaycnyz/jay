@@ -13,6 +13,7 @@ import java.util.List;
 public interface MaterialReturnRepository extends JpaRepository<MaterialReturn, Long>,
         JpaSpecificationExecutor<MaterialReturn> {
     boolean existsByTenantIdAndReturnNo(Long tenantId, String returnNo);
+    boolean existsByTenantIdAndMaterialId(Long tenantId, Long materialId);
 
     /**
      * 统计批次累计已退数量，用于判断不合格批次是否已全部退货。

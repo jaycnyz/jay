@@ -15,6 +15,7 @@ public interface MaterialBatchRepository extends JpaRepository<MaterialBatch, Lo
     Optional<MaterialBatch> findByIdAndTenantId(Long id, Long tenantId);
     boolean existsByTenantIdAndBatchNo(Long tenantId, String batchNo);
     boolean existsByWeighRecordId(Long weighRecordId);
+    boolean existsByTenantIdAndMaterialId(Long tenantId, Long materialId);
 
     /**
      * 悲观写锁查询批次：入库、盘点、损耗、退货等状态流转串行化，避免重复入库与并发退货超退。
