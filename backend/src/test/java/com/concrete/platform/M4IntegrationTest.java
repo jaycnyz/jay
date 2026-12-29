@@ -5,6 +5,8 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.test.web.servlet.MvcResult;
 
 import java.math.BigDecimal;
@@ -33,6 +35,9 @@ class M4IntegrationTest extends AbstractIntegrationTest {
 
     @Autowired
     private JdbcTemplate jdbcTemplate;
+
+    @Autowired
+    private PlatformTransactionManager transactionManager;
 
     @Test
     void supplierMaterialPurchaseAppointmentWeighInboundFlow() throws Exception {
@@ -1262,7 +1267,184 @@ class M4IntegrationTest extends AbstractIntegrationTest {
                 .andExpect(jsonPath("$.message").value(org.hamcrest.Matchers.containsString("计量单位")));
     }
 
+    @Test
+    void concurrentCancelPurchaseOrderAndAppointmentAreSerialized() throws Exception {
+        String adminToken = loginAsAdmin();
+        String suffix = uniqueSuffix();
+        long supplierId = createSupplier(adminToken, "SUP-CC-" + suffix, "并发取消供应商", null);
+        long materialId = createMaterial(adminToken, "并发取消材料-" + suffix, "CEMENT", "吨", 0, null);
+
+        // 采购订单确认 + 到货预约，6 并发取消采购单：仅 1 次成功，其余因状态已取消被拒
+        MvcResult poResult = mockMvc.perform(post("/api/m4/purchase-orders")
+                        .header("Authorization", bearer(adminToken))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json(Map.of(
+                                "supplierId", supplierId,
+                                "materialId", materialId,
+                                "quantity", 50,
+                                "unitPrice", 420,
+                                "orderDate", "2026-12-29"
+                        ))))
+                .andExpect(status().isOk())
+                .andReturn();
+        long poId = readBody(poResult).path("data").path("id").asLong();
+        String poNo = readBody(poResult).path("data").path("orderNo").asText();
+        mockMvc.perform(post("/api/m4/purchase-orders/" + poId + "/confirm")
+                        .header("Authorization", bearer(adminToken)))
+                .andExpect(status().isOk());
+        mockMvc.perform(post("/api/m4/arrival-appointments")
+                        .header("Authorization", bearer(adminToken))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json(Map.of(
+                                "purchaseOrderId", poId,
+                                "appointmentTime", "2026-12-30T02:00:00Z",
+                                "vehicleNo", "京K00001"
+                        ))))
+                .andExpect(status().isOk());
+
+        List<Callable<Integer>> cancelPoTasks = new ArrayList<>();
+        for (int i = 0; i < 6; i++) {
+            cancelPoTasks.add(() -> mockMvc.perform(post("/api/m4/purchase-orders/" + poId + "/cancel")
+                            .header("Authorization", bearer(adminToken)))
+                    .andReturn().getResponse().getStatus());
+        }
+        List<Integer> cancelPoStatuses = runConcurrently(cancelPoTasks);
+        assertThat(cancelPoStatuses.stream().filter(s -> s == 200).count()).isEqualTo(1);
+        assertThat(cancelPoStatuses.stream().filter(s -> s == 400).count()).isEqualTo(5);
+        mockMvc.perform(get("/api/m4/purchase-orders").param("keyword", poNo)
+                        .header("Authorization", bearer(adminToken)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.list[0].status").value("CANCELLED"));
+        mockMvc.perform(get("/api/m4/arrival-appointments").param("purchaseOrderId", String.valueOf(poId))
+                        .header("Authorization", bearer(adminToken)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.list[0].status").value("CANCELLED"));
+
+        // 到货预约并发取消：仅 1 次成功
+        MvcResult po2 = mockMvc.perform(post("/api/m4/purchase-orders")
+                        .header("Authorization", bearer(adminToken))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json(Map.of(
+                                "supplierId", supplierId,
+                                "materialId", materialId,
+                                "quantity", 30,
+                                "unitPrice", 420,
+                                "orderDate", "2026-12-29"
+                        ))))
+                .andExpect(status().isOk())
+                .andReturn();
+        long po2Id = readBody(po2).path("data").path("id").asLong();
+        mockMvc.perform(post("/api/m4/purchase-orders/" + po2Id + "/confirm")
+                        .header("Authorization", bearer(adminToken)))
+                .andExpect(status().isOk());
+        MvcResult ap2 = mockMvc.perform(post("/api/m4/arrival-appointments")
+                        .header("Authorization", bearer(adminToken))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json(Map.of(
+                                "purchaseOrderId", po2Id,
+                                "appointmentTime", "2026-12-30T03:00:00Z",
+                                "vehicleNo", "京K00002"
+                        ))))
+                .andExpect(status().isOk())
+                .andReturn();
+        long appointmentId = readBody(ap2).path("data").path("id").asLong();
+        List<Callable<Integer>> cancelApTasks = new ArrayList<>();
+        for (int i = 0; i < 6; i++) {
+            cancelApTasks.add(() -> mockMvc.perform(post("/api/m4/arrival-appointments/" + appointmentId + "/cancel")
+                            .header("Authorization", bearer(adminToken)))
+                    .andReturn().getResponse().getStatus());
+        }
+        List<Integer> cancelApStatuses = runConcurrently(cancelApTasks);
+        assertThat(cancelApStatuses.stream().filter(s -> s == 200).count()).isEqualTo(1);
+        assertThat(cancelApStatuses.stream().filter(s -> s == 400).count()).isEqualTo(5);
+    }
+
+    @Test
+    void materialUpdateAndReferenceCreationAreSerializedByRowLock() throws Exception {
+        String adminToken = loginAsAdmin();
+        String suffix = uniqueSuffix();
+        long supplierId = createSupplier(adminToken, "SUP-LK-" + suffix, "锁校验供应商", null);
+        long materialId = createMaterial(adminToken, "锁校验材料-" + suffix, "CEMENT", "吨", 5, null);
+
+        // 外部事务持有材料行 FOR UPDATE 锁时，材料改名请求必须阻塞等待锁释放
+        int renameStatus = runWhileMaterialRowLocked(materialId, () -> mockMvc.perform(put("/api/m4/materials/" + materialId)
+                        .header("Authorization", bearer(adminToken))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json(materialPayload("锁校验材料改名-" + suffix, "CEMENT", "吨", 5, null))))
+                .andReturn().getResponse().getStatus());
+        assertThat(renameStatus).isEqualTo(200);
+
+        // 采购订单创建同样需等待材料行锁释放，避免与改名/改单位校验并发穿透
+        int purchaseStatus = runWhileMaterialRowLocked(materialId, () -> mockMvc.perform(post("/api/m4/purchase-orders")
+                        .header("Authorization", bearer(adminToken))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json(Map.of(
+                                "supplierId", supplierId,
+                                "materialId", materialId,
+                                "quantity", 10,
+                                "unitPrice", 420,
+                                "orderDate", "2026-12-29"
+                        ))))
+                .andReturn().getResponse().getStatus());
+        assertThat(purchaseStatus).isEqualTo(200);
+
+        // M3 配方创建引用同名材料时也需等待材料行锁释放
+        int recipeStatus = runWhileMaterialRowLocked(materialId, () -> mockMvc.perform(post("/api/m3/recipes")
+                        .header("Authorization", bearer(adminToken))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json(Map.of(
+                                "code", "REC-LK-" + suffix,
+                                "name", "锁校验配方",
+                                "strengthGrade", "C30",
+                                "status", "ENABLED",
+                                "items", List.of(Map.of(
+                                        "materialName", "锁校验材料改名-" + suffix,
+                                        "materialType", "CEMENT",
+                                        "theoreticalDosage", 300,
+                                        "moistureContent", 0,
+                                        "lossRate", 0
+                                ))
+                        ))))
+                .andReturn().getResponse().getStatus());
+        assertThat(recipeStatus).isEqualTo(200);
+    }
+
     // ---------- helpers ----------
+
+    /**
+     * 在独立事务中持有材料行 FOR UPDATE 锁，验证目标操作会阻塞等待锁释放后再执行。
+     */
+    private int runWhileMaterialRowLocked(long materialId, Callable<Integer> action) throws Exception {
+        ExecutorService pool = Executors.newFixedThreadPool(2);
+        CountDownLatch locked = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        Future<?> holder = pool.submit(() -> {
+            new TransactionTemplate(transactionManager).executeWithoutResult(status -> {
+                jdbcTemplate.queryForObject("select id from biz_material_archive where id = ? for update",
+                        Long.class, materialId);
+                locked.countDown();
+                try {
+                    release.await(15, TimeUnit.SECONDS);
+                } catch (InterruptedException ex) {
+                    Thread.currentThread().interrupt();
+                }
+            });
+            return null;
+        });
+        try {
+            assertThat(locked.await(5, TimeUnit.SECONDS)).isTrue();
+            Future<Integer> future = pool.submit(action);
+            Thread.sleep(400);
+            assertThat(future.isDone()).as("操作应等待材料行锁释放").isFalse();
+            release.countDown();
+            int status = future.get(15, TimeUnit.SECONDS);
+            holder.get(15, TimeUnit.SECONDS);
+            return status;
+        } finally {
+            release.countDown();
+            pool.shutdownNow();
+        }
+    }
 
     /**
      * 使用 CountDownLatch 让多个请求尽量同时发起，返回每个请求的 HTTP 状态码。

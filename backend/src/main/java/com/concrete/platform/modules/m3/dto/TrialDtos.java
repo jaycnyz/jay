@@ -1,6 +1,7 @@
 package com.concrete.platform.modules.m3.dto;
 
 import jakarta.validation.constraints.DecimalMin;
+import jakarta.validation.constraints.Digits;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Size;
@@ -32,8 +33,10 @@ public final class TrialDtos {
             @Size(max = 64, message = "坍落度长度不能超过 64 位")
             String slump,
             @DecimalMin(value = "0", message = "7d 强度不能为负数")
+            @Digits(integer = 8, fraction = 2, message = "7d 强度最多 8 位整数、2 位小数")
             BigDecimal strength7d,
             @DecimalMin(value = "0", message = "28d 强度不能为负数")
+            @Digits(integer = 8, fraction = 2, message = "28d 强度最多 8 位整数、2 位小数")
             BigDecimal strength28d,
             @NotBlank(message = "试配结论不能为空")
             String conclusion,

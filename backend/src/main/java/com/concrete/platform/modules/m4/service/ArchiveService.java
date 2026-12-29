@@ -242,7 +242,8 @@ public class ArchiveService {
     public MaterialVo updateMaterial(Long id, MaterialSaveRequest request) {
         LoginUser current = scopeService.current();
         long tenantId = scopeService.tenantId();
-        MaterialArchive material = requireMaterial(id, current);
+        // 锁定材料行后再做引用校验与更新，与引用创建路径串行化，消除 TOCTOU 并发窗口
+        MaterialArchive material = requireMaterialForUpdate(id, current);
         String name = request.materialName().trim();
         String newUnit = StringUtils.hasText(request.unit()) ? request.unit().trim() : "吨";
         if (materialRepository.existsByTenantIdAndSiteIdAndMaterialNameAndIdNot(tenantId, material.getSiteId(), name, id)) {
@@ -294,8 +295,11 @@ public class ArchiveService {
         return supplier;
     }
 
-    public MaterialArchive requireMaterial(Long id, LoginUser current) {
-        MaterialArchive material = materialRepository.findByIdAndTenantId(id, scopeService.tenantId())
+    /**
+     * 悲观写锁读取材料档案：用于改名/改单位校验及 M4 引用创建路径（采购、过磅）串行化。
+     */
+    public MaterialArchive requireMaterialForUpdate(Long id, LoginUser current) {
+        MaterialArchive material = materialRepository.findByIdAndTenantIdForUpdate(id, scopeService.tenantId())
                 .orElseThrow(() -> BizException.notFound("材料档案不存在"));
         scopeService.assertSiteAccess(current, material.getSiteId());
         return material;

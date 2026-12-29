@@ -7,6 +7,7 @@ import com.concrete.platform.modules.m3.dto.MaterialPriceDtos.PriceSaveRequest;
 import com.concrete.platform.modules.m3.dto.MaterialPriceDtos.PriceVo;
 import com.concrete.platform.modules.m3.entity.MaterialPrice;
 import com.concrete.platform.modules.m3.repository.MaterialPriceRepository;
+import com.concrete.platform.modules.m4.repository.MaterialArchiveRepository;
 import com.concrete.platform.modules.system.SystemConstants;
 import jakarta.persistence.criteria.Predicate;
 import org.springframework.data.domain.Page;
@@ -18,6 +19,7 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
 
 import java.math.BigDecimal;
+import java.math.RoundingMode;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -25,10 +27,14 @@ import java.util.List;
 public class MaterialPriceService {
 
     private final MaterialPriceRepository priceRepository;
+    private final MaterialArchiveRepository materialArchiveRepository;
     private final M3ScopeService scopeService;
 
-    public MaterialPriceService(MaterialPriceRepository priceRepository, M3ScopeService scopeService) {
+    public MaterialPriceService(MaterialPriceRepository priceRepository,
+                                MaterialArchiveRepository materialArchiveRepository,
+                                M3ScopeService scopeService) {
         this.priceRepository = priceRepository;
+        this.materialArchiveRepository = materialArchiveRepository;
         this.scopeService = scopeService;
     }
 
@@ -74,13 +80,16 @@ public class MaterialPriceService {
         if (priceRepository.existsByTenantIdAndSiteIdAndMaterialName(tenantId, siteId, name)) {
             throw BizException.conflict("本站点已存在同名材料单价：" + name);
         }
+        // 锁定同名材料档案行，与 M4 材料改名校验串行化
+        materialArchiveRepository.findForUpdateByName(tenantId, siteId, name);
         MaterialPrice price = new MaterialPrice();
         price.setTenantId(tenantId);
         price.setSiteId(siteId);
         price.setMaterialName(name);
         price.setMaterialCode(trimToNull(request.materialCode()));
         price.setMaterialType(validateType(request.materialType()));
-        price.setUnitPrice(request.unitPrice());
+        // 与库表 NUMERIC(14,2) 精度对齐
+        price.setUnitPrice(request.unitPrice().setScale(2, RoundingMode.HALF_UP));
         price.setStatus(validateStatus(request.status()));
         price.setRemark(trimToNull(request.remark()));
         price.setCreatedBy(current.getId());
@@ -103,10 +112,12 @@ public class MaterialPriceService {
         if (request.unitPrice() == null || request.unitPrice().compareTo(BigDecimal.ZERO) < 0) {
             throw BizException.badRequest("参考单价不能为负数");
         }
+        materialArchiveRepository.findForUpdateByName(tenantId, price.getSiteId(), name);
         price.setMaterialName(name);
         price.setMaterialCode(trimToNull(request.materialCode()));
         price.setMaterialType(validateType(request.materialType()));
-        price.setUnitPrice(request.unitPrice());
+        // 与库表 NUMERIC(14,2) 精度对齐
+        price.setUnitPrice(request.unitPrice().setScale(2, RoundingMode.HALF_UP));
         price.setStatus(validateStatus(request.status()));
         price.setRemark(trimToNull(request.remark()));
         price.setUpdatedBy(current.getId());

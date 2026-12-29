@@ -1,6 +1,7 @@
 package com.concrete.platform.modules.m3.dto;
 
 import jakarta.validation.constraints.DecimalMin;
+import jakarta.validation.constraints.Digits;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Size;
@@ -24,6 +25,7 @@ public final class MaterialPriceDtos {
             String materialType,
             @NotNull(message = "参考单价不能为空")
             @DecimalMin(value = "0", message = "参考单价不能为负数")
+            @Digits(integer = 12, fraction = 2, message = "参考单价最多 12 位整数、2 位小数")
             BigDecimal unitPrice,
             String status,
             @Size(max = 500, message = "备注长度不能超过 500 位")

@@ -21,6 +21,7 @@ import com.concrete.platform.modules.m3.entity.MixRecipeVersion;
 import com.concrete.platform.modules.m3.repository.MixRecipeItemRepository;
 import com.concrete.platform.modules.m3.repository.MixRecipeRepository;
 import com.concrete.platform.modules.m3.repository.MixRecipeVersionRepository;
+import com.concrete.platform.modules.m4.repository.MaterialArchiveRepository;
 import com.concrete.platform.modules.system.SystemConstants;
 import jakarta.persistence.criteria.Predicate;
 import org.springframework.data.domain.Page;
@@ -32,6 +33,7 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
 
 import java.math.BigDecimal;
+import java.math.RoundingMode;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -46,15 +48,18 @@ public class RecipeService {
     private final MixRecipeRepository recipeRepository;
     private final MixRecipeVersionRepository versionRepository;
     private final MixRecipeItemRepository itemRepository;
+    private final MaterialArchiveRepository materialArchiveRepository;
     private final M3ScopeService scopeService;
 
     public RecipeService(MixRecipeRepository recipeRepository,
                          MixRecipeVersionRepository versionRepository,
                          MixRecipeItemRepository itemRepository,
+                         MaterialArchiveRepository materialArchiveRepository,
                          M3ScopeService scopeService) {
         this.recipeRepository = recipeRepository;
         this.versionRepository = versionRepository;
         this.itemRepository = itemRepository;
+        this.materialArchiveRepository = materialArchiveRepository;
         this.scopeService = scopeService;
     }
 
@@ -169,6 +174,8 @@ public class RecipeService {
         }
         List<NormalizedItem> items = normalizeItems(request.items());
         Long siteId = scopeService.resolveSiteId(current, request.siteId());
+        // 锁定涉及的已存在材料档案行，与 M4 材料改名校验串行化，消除 TOCTOU 窗口
+        lockMaterialArchives(tenantId, siteId, items);
         MixRecipe recipe = new MixRecipe();
         recipe.setTenantId(tenantId);
         recipe.setSiteId(siteId);
@@ -222,6 +229,9 @@ public class RecipeService {
             throw BizException.badRequest("仅草稿版本可编辑，已提交/生效/失效版本不可覆盖");
         }
         List<NormalizedItem> items = normalizeItems(request.items());
+        MixRecipe recipe = recipeRepository.findByIdAndTenantId(version.getRecipeId(), version.getTenantId())
+                .orElseThrow(() -> BizException.notFound("配方不存在"));
+        lockMaterialArchives(version.getTenantId(), recipe.getSiteId(), items);
         syncItems(version.getId(), version.getTenantId(), items, current.getId());
         if (request.changeNote() != null) {
             version.setChangeNote(trimToNull(request.changeNote()));
@@ -252,6 +262,7 @@ public class RecipeService {
         } else {
             throw BizException.badRequest("首版本必须填写配方明细");
         }
+        lockMaterialArchives(recipe.getTenantId(), recipe.getSiteId(), items);
         MixRecipeVersion version = new MixRecipeVersion();
         version.setTenantId(recipe.getTenantId());
         version.setRecipeId(recipeId);
@@ -365,10 +376,6 @@ public class RecipeService {
         return version;
     }
 
-    private MixRecipeVersion requireVersionForUpdate(Long versionId, LoginUser current) {
-        return requireAccessibleVersion(versionId, current);
-    }
-
     private record NormalizedItem(String materialName, String materialCode, String materialType,
                                   BigDecimal theoreticalDosage, BigDecimal moistureContent, BigDecimal lossRate,
                                   Integer sortOrder, String remark) {
@@ -411,12 +418,27 @@ public class RecipeService {
             if (loss.compareTo(BigDecimal.ZERO) < 0 || loss.compareTo(new BigDecimal("100")) > 0) {
                 throw BizException.badRequest("材料[" + name + "]损耗率需在 0-100 之间");
             }
+            // 与库表 NUMERIC 精度对齐（theoretical_dosage 14,3；moisture_content/loss_rate 8,3）
+            dosage = dosage.setScale(3, RoundingMode.HALF_UP);
+            moisture = moisture.setScale(3, RoundingMode.HALF_UP);
+            loss = loss.setScale(3, RoundingMode.HALF_UP);
             int sortOrder = req.sortOrder() == null ? index : req.sortOrder();
             map.put(name, new NormalizedItem(name, trimToNull(req.materialCode()), type, dosage, moisture, loss,
                     sortOrder, trimToNull(req.remark())));
             index++;
         }
         return new ArrayList<>(map.values());
+    }
+
+    /**
+     * 按材料名称升序锁定已存在的材料档案行，避免与 M4 材料改名/改单位校验并发冲突。
+     */
+    private void lockMaterialArchives(long tenantId, Long siteId, List<NormalizedItem> items) {
+        if (siteId == null) {
+            return;
+        }
+        items.stream().map(NormalizedItem::materialName).distinct().sorted()
+                .forEach(name -> materialArchiveRepository.findForUpdateByName(tenantId, siteId, name));
     }
 
     private void saveItems(Long versionId, long tenantId, List<NormalizedItem> items, Long operatorId) {

@@ -3,6 +3,7 @@ package com.concrete.platform.modules.m3.dto;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.DecimalMax;
 import jakarta.validation.constraints.DecimalMin;
+import jakarta.validation.constraints.Digits;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotEmpty;
 import jakarta.validation.constraints.NotNull;
@@ -27,12 +28,15 @@ public final class RecipeDtos {
             String materialType,
             @NotNull(message = "理论用量不能为空")
             @DecimalMin(value = "0.001", message = "理论用量必须大于 0")
+            @Digits(integer = 11, fraction = 3, message = "理论用量最多 11 位整数、3 位小数")
             BigDecimal theoreticalDosage,
             @DecimalMin(value = "0", message = "含水率不能为负数")
             @DecimalMax(value = "100", message = "含水率不能超过 100%")
+            @Digits(integer = 5, fraction = 3, message = "含水率最多 5 位整数、3 位小数")
             BigDecimal moistureContent,
             @DecimalMin(value = "0", message = "损耗率不能为负数")
             @DecimalMax(value = "100", message = "损耗率不能超过 100%")
+            @Digits(integer = 5, fraction = 3, message = "损耗率最多 5 位整数、3 位小数")
             BigDecimal lossRate,
             Integer sortOrder,
             @Size(max = 255, message = "备注长度不能超过 255 位")

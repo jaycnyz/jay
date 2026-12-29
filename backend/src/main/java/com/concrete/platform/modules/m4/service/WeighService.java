@@ -213,7 +213,8 @@ public class WeighService {
     public WeighVo createWeigh(WeighCreateRequest request) {
         LoginUser current = scopeService.current();
         long tenantId = scopeService.tenantId();
-        MaterialArchive material = materialRepository.findByIdAndTenantId(request.materialId(), tenantId)
+        // 锁定材料行：与材料改名/改单位校验串行化，避免并发下过磅引用越过一致性校验
+        MaterialArchive material = materialRepository.findByIdAndTenantIdForUpdate(request.materialId(), tenantId)
                 .orElseThrow(() -> BizException.notFound("材料档案不存在"));
         scopeService.assertSiteAccess(current, material.getSiteId());
         Supplier supplier = supplierRepository.findByIdAndTenantId(request.supplierId(), tenantId)

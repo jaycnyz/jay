@@ -21,6 +21,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
 
+import java.math.RoundingMode;
 import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.List;
@@ -134,8 +135,11 @@ public class TrialService {
             throw BizException.badRequest("试配结论仅支持 PASS（通过）/ FAIL（不通过）");
         }
         trial.setSlump(trimToNull(request.slump()));
-        trial.setStrength7d(request.strength7d());
-        trial.setStrength28d(request.strength28d());
+        // 与库表 NUMERIC(10,2) 精度对齐
+        trial.setStrength7d(request.strength7d() == null ? null
+                : request.strength7d().setScale(2, RoundingMode.HALF_UP));
+        trial.setStrength28d(request.strength28d() == null ? null
+                : request.strength28d().setScale(2, RoundingMode.HALF_UP));
         trial.setConclusion(conclusion);
         if (request.remark() != null) {
             trial.setRemark(trimToNull(request.remark()));

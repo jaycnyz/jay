@@ -97,7 +97,8 @@ public class PurchaseService {
         LoginUser current = scopeService.current();
         long tenantId = scopeService.tenantId();
         Supplier supplier = archiveService.requireSupplier(request.supplierId(), current);
-        MaterialArchive material = archiveService.requireMaterial(request.materialId(), current);
+        // 锁定材料行：与材料改名/改单位校验串行化，避免并发下引用创建越过一致性校验
+        MaterialArchive material = archiveService.requireMaterialForUpdate(request.materialId(), current);
         validatePair(supplier, material);
         validatePriceAndQuantity(request.quantity(), request.unitPrice());
         validateDates(request.orderDate(), request.expectedDate());
@@ -127,7 +128,7 @@ public class PurchaseService {
             throw BizException.badRequest("仅草稿采购订单可编辑");
         }
         Supplier supplier = archiveService.requireSupplier(request.supplierId(), current);
-        MaterialArchive material = archiveService.requireMaterial(request.materialId(), current);
+        MaterialArchive material = archiveService.requireMaterialForUpdate(request.materialId(), current);
         validatePair(supplier, material);
         validatePriceAndQuantity(request.quantity(), request.unitPrice());
         validateDates(request.orderDate(), request.expectedDate());
@@ -164,9 +165,9 @@ public class PurchaseService {
         order.setStatus("CANCELLED");
         order.setUpdatedBy(current.getId());
         orderRepository.save(order);
-        // 取消采购订单时同步取消其待预约到货的预约，避免遗留无法处理的预约单
+        // 取消采购订单时同步取消其待预约到货的预约（订单行与预约行均加写锁，避免并发重复取消/状态覆盖）
         List<ArrivalAppointment> plannedAppointments = appointmentRepository
-                .findByTenantIdAndPurchaseOrderIdAndStatus(order.getTenantId(), order.getId(), "PLANNED");
+                .findByTenantIdAndPurchaseOrderIdAndStatusForUpdate(order.getTenantId(), order.getId(), "PLANNED");
         if (!plannedAppointments.isEmpty()) {
             for (ArrivalAppointment appointment : plannedAppointments) {
                 appointment.setStatus("CANCELLED");
@@ -190,7 +191,8 @@ public class PurchaseService {
     }
 
     public PurchaseOrder requirePurchaseOrder(Long id, LoginUser current) {
-        PurchaseOrder order = orderRepository.findByIdAndTenantId(id, scopeService.tenantId())
+        // 悲观写锁：确认/取消/完成/预约/过磅等状态流转串行化
+        PurchaseOrder order = orderRepository.findByIdAndTenantIdForUpdate(id, scopeService.tenantId())
                 .orElseThrow(() -> BizException.notFound("采购订单不存在"));
         scopeService.assertSiteAccess(current, order.getSiteId());
         return order;
@@ -264,7 +266,9 @@ public class PurchaseService {
     }
 
     public ArrivalAppointment requireAppointment(Long id, LoginUser current) {
-        ArrivalAppointment appointment = appointmentRepository.findByIdAndTenantId(id, scopeService.tenantId())
+        // 悲观写锁：取消预约/过磅推进到货状态串行化
+        ArrivalAppointment appointment = appointmentRepository
+                .findByIdAndTenantIdForUpdate(id, scopeService.tenantId())
                 .orElseThrow(() -> BizException.notFound("到货预约不存在"));
         scopeService.assertSiteAccess(current, appointment.getSiteId());
         return appointment;

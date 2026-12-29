@@ -553,6 +553,94 @@ class M3IntegrationTest extends AbstractIntegrationTest {
         assertThat(ownRecipeId).isPositive();
     }
 
+    @Test
+    void m3NumericPrecisionValidationRejectsExcessDigits() throws Exception {
+        String adminToken = loginAsAdmin();
+        String suffix = uniqueSuffix();
+
+        // 配方明细：理论用量 3 位小数、含水率/损耗率 3 位小数
+        mockMvc.perform(post("/api/m3/recipes")
+                        .header("Authorization", bearer(adminToken))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json(recipePayload("REC-NUM-" + suffix, null, "精度校验配方",
+                                List.of(item("水泥", "CEMENT", null, 1.2345, 0, 0))))))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.message").value(org.hamcrest.Matchers.containsString("3 位小数")));
+        mockMvc.perform(post("/api/m3/recipes")
+                        .header("Authorization", bearer(adminToken))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json(recipePayload("REC-NUM-M-" + suffix, null, "精度校验配方",
+                                List.of(item("水泥", "CEMENT", null, 300, 1.2345, 0))))))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.message").value(org.hamcrest.Matchers.containsString("3 位小数")));
+        mockMvc.perform(post("/api/m3/recipes")
+                        .header("Authorization", bearer(adminToken))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json(recipePayload("REC-NUM-L-" + suffix, null, "精度校验配方",
+                                List.of(item("水泥", "CEMENT", null, 300, 0, 1.2345))))))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.message").value(org.hamcrest.Matchers.containsString("3 位小数")));
+
+        // 合法 3 位小数可保存；编辑草稿版本/新建版本同样校验精度
+        JsonNode created = createRecipe(adminToken, "REC-NUM-OK-" + suffix, null, "C30", "180±20mm", null,
+                List.of(item("水泥", "CEMENT", null, 300.123, 1.234, 0.567)), "初始版本");
+        long recipeId = created.path("recipe").path("id").asLong();
+        long versionId = created.path("versions").get(0).path("id").asLong();
+        assertThat(created.path("versions").get(0).path("items").get(0).path("theoreticalDosage").decimalValue())
+                .isEqualByComparingTo("300.123");
+        mockMvc.perform(put("/api/m3/recipe-versions/" + versionId)
+                        .header("Authorization", bearer(adminToken))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json(Map.of("items",
+                                List.of(item("水泥", "CEMENT", null, 1.2345, 0, 0))))))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.message").value(org.hamcrest.Matchers.containsString("3 位小数")));
+        mockMvc.perform(post("/api/m3/recipes/" + recipeId + "/versions")
+                        .header("Authorization", bearer(adminToken))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json(Map.of("items",
+                                List.of(item("水泥", "CEMENT", null, 300, 0, 1.2345))))))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.message").value(org.hamcrest.Matchers.containsString("3 位小数")));
+
+        // 材料单价：2 位小数校验（新增/调整）
+        mockMvc.perform(post("/api/m3/material-prices")
+                        .header("Authorization", bearer(adminToken))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json(Map.of(
+                                "materialName", "精度单价材料-" + suffix,
+                                "materialType", "CEMENT",
+                                "unitPrice", 1.234,
+                                "status", "ENABLED"
+                        ))))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.message").value(org.hamcrest.Matchers.containsString("2 位小数")));
+        MvcResult priceResult = mockMvc.perform(post("/api/m3/material-prices")
+                        .header("Authorization", bearer(adminToken))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json(Map.of(
+                                "materialName", "精度单价材料-" + suffix,
+                                "materialType", "CEMENT",
+                                "unitPrice", 1.23,
+                                "status", "ENABLED"
+                        ))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.unitPrice").value(1.23))
+                .andReturn();
+        long priceId = readBody(priceResult).path("data").path("id").asLong();
+        mockMvc.perform(put("/api/m3/material-prices/" + priceId)
+                        .header("Authorization", bearer(adminToken))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json(Map.of(
+                                "materialName", "精度单价材料-" + suffix,
+                                "materialType", "CEMENT",
+                                "unitPrice", 1.234,
+                                "status", "ENABLED"
+                        ))))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.message").value(org.hamcrest.Matchers.containsString("2 位小数")));
+    }
+
     private Map<String, Object> item(String name, String type, String code, double dosage, double moisture,
                                      double loss) {
         Map<String, Object> map = new LinkedHashMap<>();
