@@ -1,0 +1,167 @@
+混凝土智力工厂平台 · 代码审查报告
+审查日期：2026-12-30
+审查仓库：jay（origin/feature/m0-foundation）
+审查基线：e31f046（在当前仓库中已找到）
+审查范围：e31f046..5bb1188 的变更（仅 1 个提交 5bb1188「fix(m4,m3): 修复 12-29 审查发现的并发与精度问题」，共 16 个文件；yz 仓库无读取权限，不在范围内）
+审查方式：只读审查，未修改任何业务代码
+
+====================================================================
+一、验证结果（已验证事实）
+====================================================================
+1. 基线 e31f046 存在，审查范围为该基线之后的提交 5bb1188；工作区无未提交代码变更（仅生成本审查报告文件）。
+2. 后端全量测试已执行：`cd backend && mvn -B -o test`
+   结果：Tests run: 70, Failures: 0, Errors: 0, Skipped: 0，BUILD SUCCESS。
+   - M3IntegrationTest 6 例、M4IntegrationTest 17 例，与 README 记载一致。
+3. 静态核对：本次新增的 @Digits 整数位/小数位与 V8/V9 库表 NUMERIC 精度一致，未发现精度位数写错：
+   - theoretical_dosage NUMERIC(14,3) ↔ @Digits(11,3)
+   - moisture_content / loss_rate NUMERIC(8,3) ↔ @Digits(5,3)
+   - unit_price NUMERIC(14,2) ↔ @Digits(12,2)
+   - strength_7d / strength_28d NUMERIC(10,2) ↔ @Digits(8,2)
+4. 说明：以下并发问题为依据代码锁顺序与事务边界的静态推导，未新增复现用例；现有 70 个测试均未覆盖下述死锁/并发写丢失路径。
+
+====================================================================
+二、问题清单
+====================================================================
+
+【高】无
+
+--------------------------------------------------------------------
+【中-01】过磅与采购订单/到货预约的悲观锁顺序相反，存在数据库死锁风险（本次改动引入）
+--------------------------------------------------------------------
+文件位置：
+  - backend/src/main/java/com/concrete/platform/modules/m4/service/WeighService.java:217, 232-241
+  - backend/src/main/java/com/concrete/platform/modules/m4/service/PurchaseService.java:159-170
+  - backend/src/main/java/com/concrete/platform/modules/m4/service/PurchaseService.java:124-131、193-199
+问题说明：
+  1) WeighService.createWeigh 先对材料行加写锁（217）。当请求只传 appointmentId、不传 purchaseOrderId 时，
+     先锁到货预约行 A（238），再通过预约反查并锁采购订单行 O（240），加锁顺序为 M → A → O。
+     而 PurchaseService.cancel 先锁采购订单行 O（161），再批量对 PLANNED 预约加写锁（169-170），
+     加锁顺序为 O → A。两个请求并发且操作同一采购单/预约时形成 A↔O 等待环，PostgreSQL 会判定死锁并中止其中一个事务。
+     注意：WeighCreateRequest 中 purchaseOrderId 与 appointmentId 均为可选，代码第 239-241 行明确支持仅传 appointmentId，
+     因此该路径是受支持的接口调用路径，不是非法请求。
+  2) PurchaseService.update 先锁订单 O（126）再锁材料 M（131），顺序 O → M；WeighService.createWeigh 先锁材料 M（217）
+     再锁订单 O（234/240），顺序 M → O。当对同一草稿采购订单并发执行编辑与带 purchaseOrderId 的过磅请求时
+     （过磅的状态校验在第 253 行、在加锁之后），即使过磅最终会因状态不符被拒绝，仍会在校验前形成 O↔M 死锁。
+影响：
+  并发取消采购单与按预约过磅、或并发编辑草稿采购单与过磅时，至少一个合法请求会因数据库死锁回滚并返回
+  500「服务器内部错误」（GlobalExceptionHandler 未单独处理死锁异常），重试可能持续失败；事务回滚不会产生脏数据，
+  但会造成接口可用性与并发一致性下降。
+建议：
+  统一全局加锁顺序，例如固定为「采购订单 → 到货预约 → 材料档案」；仅传 appointmentId 时先无锁读取预约获取
+  purchaseOrderId，再按“订单→预约→材料”加锁并二次校验预约/订单状态；补充“取消采购单 vs 仅 appointmentId 过磅”
+  及“编辑草稿采购单 vs 过磅”的并发集成测试。
+
+--------------------------------------------------------------------
+【中-02】配方版本编辑/新建及审批缺少版本行锁，并发下会丢失更新、版本号冲突或出现多个生效版本
+--------------------------------------------------------------------
+文件位置：
+  - backend/src/main/java/com/concrete/platform/modules/m3/service/RecipeService.java:224-245（updateVersion）
+  - backend/src/main/java/com/concrete/platform/modules/m3/service/RecipeService.java:247-282（createVersion）
+  - backend/src/main/java/com/concrete/platform/modules/m3/service/RecipeService.java:305-330（approve，相邻存量风险）
+问题说明：
+  1) updateVersion 只对请求涉及的材料档案行加锁（234），未对 MixRecipeVersion 行加锁，且草稿状态校验（228）在加锁之前。
+     两个并发 PUT /api/m3/recipe-versions/{id} 可同时读到 DRAFT 并执行 syncItems（454-477）：可能各自插入/删除明细，
+     触发 uk_biz_mix_recipe_item 唯一约束冲突（返回 409 通用冲突），或后提交者覆盖先提交者的修改（丢失更新）。
+  2) createVersion 通过最新版本 versionNo+1 计算 nextNo（251-252），未锁配方/版本行；并发新建版本会得到相同 nextNo，
+     触发 uk_biz_mix_recipe_version（recipe_id, version_no）唯一约束冲突，其中一个请求失败。
+  3) approve 未对配方或版本行加锁。对同一配方的两个待审版本 V1、V2 并发审批时，两个事务都可能读到彼此仍为
+     PENDING_REVIEW，均不触发“失效旧生效版本”（314-321），最终两个版本同时为 EFFECTIVE，破坏“同一配方仅一个生效版本”
+     的状态机约束，进而影响任务绑定版本与倒排/倒冲口径。
+影响：
+  并发编辑草稿版本会报 409 或静默丢失修改；并发新建版本报 409；并发审批会产生多个 EFFECTIVE 版本，属于状态机数据不一致，
+  后续 M2 任务绑定和 M4 倒冲可能读取到非预期版本。
+建议：
+  对配方/版本行使用悲观写锁（SELECT ... FOR UPDATE）或乐观锁 @Version；审批时先锁定配方行再读取全部版本并校验/失效旧版本，
+  将唯一约束冲突转为明确业务冲突提示，并补充并发用例。
+
+--------------------------------------------------------------------
+【中-03】试配结论录入未锁定试配记录行，并发提交可重复录入并覆盖结论/强度
+--------------------------------------------------------------------
+文件位置：
+  - backend/src/main/java/com/concrete/platform/modules/m3/service/TrialService.java:124-149
+问题说明：
+  recordConclusion 通过普通 findByIdAndTenantId 读取试配记录（127），在内存中校验 conclusion == PENDING（130）后直接更新并保存。
+  未对 TrialMix 行加悲观写锁，也没有乐观锁版本号。两个并发 POST /api/m3/trials/{id}/conclusion 请求（例如分别提交 PASS/FAIL
+  或不同 7d/28d 强度）都可同时通过 PENDING 校验并返回 200；后提交事务覆盖先提交事务的结论与强度，审计也会记录两条成功结论。
+影响：
+  “结论仅可录入一次”的状态机约束在并发下失效，试配记录最终结论取决于提交时序，强度数据可能被覆盖且无法追溯哪一次为有效结论。
+建议：
+  使用 findByIdAndTenantIdForUpdate 锁定 TrialMix 行后再校验 PENDING 并写入，或增加 @Version 乐观锁；补充并发结论提交测试。
+
+--------------------------------------------------------------------
+【低-01】材料单价调整未锁定材料单价行，并发编辑会静默丢失更新
+--------------------------------------------------------------------
+文件位置：
+  - backend/src/main/java/com/concrete/platform/modules/m3/service/MaterialPriceService.java:101-125
+问题说明：
+  update 在第 105 行以普通查询读取 MaterialPrice，仅在第 115 行对“新材料名称对应的材料档案行”加锁，未锁定 MaterialPrice 本身。
+  两个并发 PUT /api/m3/material-prices/{id} 都可读取同一旧值并各自保存，后提交者覆盖先提交者；两个请求均返回 200，
+  但先提交请求的响应与审计内容已不是数据库最终值。
+影响：
+  材料参考单价（用于单方材料成本测算）在并发调整时存在丢失更新，审计记录与实际最终值不一致。
+建议：
+  对 MaterialPrice 行使用悲观写锁（新增 findByIdAndTenantIdForUpdate），或增加 @Version 乐观锁并在冲突时返回 409。
+
+--------------------------------------------------------------------
+【低-02】入库完成采购订单路径未按 README 声明对采购订单行加写锁
+--------------------------------------------------------------------
+文件位置：
+  - backend/src/main/java/com/concrete/platform/modules/m4/service/WeighService.java:457-460
+  - backend/src/main/java/com/concrete/platform/modules/m4/service/PurchaseService.java:293-299
+  - README.md:241
+问题说明：
+  README 2026-12-29 修复说明称“采购订单确认/取消/完成、到货预约创建/取消、过磅推进到货均对采购订单/预约行加悲观写锁”。
+  实际 /complete 接口通过 requirePurchaseOrder 加锁，但批次入库触发采购单 COMPLETED 的路径使用
+  purchaseOrderRepository.findByIdAndTenantId（无锁，458-459），随后 markCompletedOnInbound 直接保存订单状态（293-299）。
+影响：
+  当前状态机下（可取消仅 DRAFT/CONFIRMED，入库时订单通常已由过磅推进为 ARRIVED）一般不会产生状态覆盖，
+  但与 README 声明不一致；并发 complete/多次入库/未来状态扩展时可能丢失 updatedBy/updatedAt 或状态更新。
+建议：
+  入库推进订单完成时改用加锁查询（如 requirePurchaseOrder 的 ForUpdate 版本），并同步修正 README 表述或补充覆盖测试。
+
+--------------------------------------------------------------------
+【低-03】M3 按名称锁定材料档案仍存在“改名先提交”时序缺口，未完全消除 README 声称的 TOCTOU
+--------------------------------------------------------------------
+文件位置：
+  - backend/src/main/java/com/concrete/platform/modules/m3/service/MaterialPriceService.java:79-84, 108-115
+  - backend/src/main/java/com/concrete/platform/modules/m3/service/RecipeService.java:175-178, 231-234, 265, 436-441
+  - backend/src/main/java/com/concrete/platform/modules/m4/service/ArchiveService.java:242-260
+问题说明：
+  改名路径先锁材料行再校验旧名称引用；M3 写入路径则是在业务校验之后，按“材料名称”执行 SELECT ... FOR UPDATE，
+  且未检查返回的 Optional 是否为空。若并发改名事务先获得锁并提交（X → Y），M3 事务的按名称 X 的 FOR UPDATE 查询在
+  READ COMMITTED 下重新求值 WHERE 后返回空结果，不会阻塞也不会报错，随后仍按旧名称 X 写入配方明细或材料单价。
+  最终材料档案已为 Y，但 M3 数据引用 X。当前系统允许 M3 引用不存在的材料名称（新增测试也是直接创建无档案的材料单价），
+  所以这不是数据库损坏，而是 M3/M4 名称关联失配：该配方后续在 M4 倒冲会因按 X 查不到材料档案而报“材料档案未维护，无法倒冲”。
+影响：
+  README 声称“消除 TOCTOU 窗口”在“改名先提交”的时序下仍会留下旧名称引用，造成后续倒冲/成本测算关联失败。
+建议：
+  若要求强一致，需使用跨名称稳定的锁（例如按 tenant+site+名称使用 PostgreSQL advisory lock，或改为按 material_id 引用，
+  或锁站点级材料档案父行），并在 M3 写入前于锁内重新确认材料档案存在/名称未变更；若业务允许引用不存在材料，请在 README 明确边界。
+
+--------------------------------------------------------------------
+【低-04】测试与文档覆盖不一致，锁测试存在假阳性风险
+--------------------------------------------------------------------
+文件位置：
+  - README.md:243、docs/技术方案-v0.1.md:764
+  - backend/src/test/java/com/concrete/platform/M3IntegrationTest.java:556-643
+  - backend/src/test/java/com/concrete/platform/M4IntegrationTest.java:1363-1447
+问题说明：
+  1) README/技术方案称本次 M3 精度修复“覆盖……试配结论接口”，但新增 M3 精度用例只校验了配方新增、草稿版本编辑、
+     新建版本、材料单价新增/调整，没有用例校验 strength7d/strength28d 超过 2 位小数或 8 位整数被拒绝，
+     TrialDtos 的 @Digits 与 TrialService.setScale(2) 无回归保护。
+  2) 新增 M4 行锁用例只验证操作会阻塞等待外部行锁释放，未验证“改名与引用创建并发时先后提交的最终一致性”，
+     也未覆盖 WeighService.createWeigh 的材料锁、MaterialPriceService 的锁以及 PurchaseService.update 的锁顺序。
+  3) runWhileMaterialRowLocked 通过 Thread.sleep(400) 后断言 future 未完成来判断“等待锁”；若目标请求未加锁但自身耗时超过 400ms，
+     该断言会假通过，且固定 sleep 存在慢环境偶发不稳定风险。
+影响：
+  文档给人“试配精度已测/TOCTOU 已完全验证”的错误印象；并发锁回归与精度回归存在漏测，后续改动可能重新引入问题。
+建议：
+  补充试配强度 @Digits/setScale 用例；增加取消采购单与仅 appointmentId 过磅、并发审批、并发结论录入等并发用例；
+  锁测试改用可控阻塞/数据库锁等待确认方式，避免仅依赖 sleep 判断。
+
+====================================================================
+三、结论
+====================================================================
+本次变更整体修复方向正确，新增 @Digits 与库表精度一致，70 个现有测试全部通过；
+但仍存在 3 项中危并发/状态机问题（锁顺序死锁、配方版本并发、试配结论并发）及若干低危一致性与测试覆盖问题，
+建议优先整改中-01、中-02、中-03 后再进入下一阶段。
