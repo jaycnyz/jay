@@ -10,6 +10,12 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.Callable;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
@@ -551,6 +557,117 @@ class M3IntegrationTest extends AbstractIntegrationTest {
                 .andExpect(jsonPath("$.code").value(40300));
         assertThat(siteTwoRecipeId).isPositive();
         assertThat(ownRecipeId).isPositive();
+    }
+
+    @Test
+    void concurrentVersionStateTransitionsAreSerialized() throws Exception {
+        String adminToken = loginAsAdmin();
+        String suffix = uniqueSuffix();
+        JsonNode created = createRecipe(adminToken, "REC-CV-" + suffix, null, "C30", "180±20mm", null,
+                List.of(item("水泥", "CEMENT", null, 300, 0, 0)), "并发版本");
+        long versionId = created.path("versions").get(0).path("id").asLong();
+
+        // 6 并发提交同一草稿版本：仅 1 次成功，其余状态已变化被拒
+        List<Callable<Integer>> submitTasks = new ArrayList<>();
+        for (int i = 0; i < 6; i++) {
+            submitTasks.add(() -> mockMvc.perform(post("/api/m3/recipe-versions/" + versionId + "/submit")
+                            .header("Authorization", bearer(adminToken)))
+                    .andReturn().getResponse().getStatus());
+        }
+        List<Integer> submitStatuses = runConcurrently(submitTasks);
+        assertThat(submitStatuses.stream().filter(s -> s == 200).count()).isEqualTo(1);
+        assertThat(submitStatuses.stream().filter(s -> s == 400).count()).isEqualTo(5);
+
+        // 6 并发审批同一待审版本：仅 1 次成功，其余已生效被拒
+        List<Callable<Integer>> approveTasks = new ArrayList<>();
+        for (int i = 0; i < 6; i++) {
+            approveTasks.add(() -> mockMvc.perform(post("/api/m3/recipe-versions/" + versionId + "/approve")
+                            .header("Authorization", bearer(adminToken)))
+                    .andReturn().getResponse().getStatus());
+        }
+        List<Integer> approveStatuses = runConcurrently(approveTasks);
+        assertThat(approveStatuses.stream().filter(s -> s == 200).count()).isEqualTo(1);
+        assertThat(approveStatuses.stream().filter(s -> s == 400).count()).isEqualTo(5);
+        MvcResult detail = mockMvc.perform(get("/api/m3/recipes/" + created.path("recipe").path("id").asLong())
+                        .header("Authorization", bearer(adminToken)))
+                .andExpect(status().isOk())
+                .andReturn();
+        assertThat(readBody(detail).path("data").path("versions").get(0).path("status").asText())
+                .isEqualTo("EFFECTIVE");
+    }
+
+    @Test
+    void concurrentTrialConclusionIsRecordedOnce() throws Exception {
+        String adminToken = loginAsAdmin();
+        String suffix = uniqueSuffix();
+        JsonNode created = createRecipe(adminToken, "REC-CT-" + suffix, null, "C30", "180±20mm", null,
+                List.of(item("水泥", "CEMENT", null, 300, 0, 0)), "并发试配");
+        long recipeId = created.path("recipe").path("id").asLong();
+        long versionId = created.path("versions").get(0).path("id").asLong();
+        submitAndApprove(adminToken, versionId);
+        MvcResult trialResult = mockMvc.perform(post("/api/m3/trials")
+                        .header("Authorization", bearer(adminToken))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json(Map.of(
+                                "recipeId", recipeId,
+                                "versionId", versionId,
+                                "trialDate", "2026-12-29"
+                        ))))
+                .andExpect(status().isOk())
+                .andReturn();
+        long trialId = readBody(trialResult).path("data").path("id").asLong();
+
+        // 6 并发录入结论：仅 1 次成功，其余因结论已录入被拒
+        List<Callable<Integer>> tasks = new ArrayList<>();
+        for (int i = 0; i < 6; i++) {
+            final int idx = i;
+            tasks.add(() -> mockMvc.perform(post("/api/m3/trials/" + trialId + "/conclusion")
+                            .header("Authorization", bearer(adminToken))
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content(json(Map.of(
+                                    "slump", "180mm",
+                                    "strength7d", 28.5,
+                                    "strength28d", 38.2,
+                                    "conclusion", "PASS",
+                                    "remark", "并发结论-" + idx
+                            ))))
+                    .andReturn().getResponse().getStatus());
+        }
+        List<Integer> statuses = runConcurrently(tasks);
+        assertThat(statuses.stream().filter(s -> s == 200).count()).isEqualTo(1);
+        assertThat(statuses.stream().filter(s -> s == 400).count()).isEqualTo(5);
+        mockMvc.perform(get("/api/m3/trials").param("recipeId", String.valueOf(recipeId))
+                        .header("Authorization", bearer(adminToken)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.list[0].conclusion").value("PASS"));
+    }
+
+    private List<Integer> runConcurrently(List<Callable<Integer>> tasks) throws Exception {
+        int count = tasks.size();
+        ExecutorService pool = Executors.newFixedThreadPool(count);
+        CountDownLatch ready = new CountDownLatch(count);
+        CountDownLatch start = new CountDownLatch(1);
+        List<Future<Integer>> futures = new ArrayList<>();
+        try {
+            for (Callable<Integer> task : tasks) {
+                futures.add(pool.submit(() -> {
+                    ready.countDown();
+                    if (!start.await(10, TimeUnit.SECONDS)) {
+                        throw new IllegalStateException("并发任务等待启动超时");
+                    }
+                    return task.call();
+                }));
+            }
+            assertThat(ready.await(10, TimeUnit.SECONDS)).isTrue();
+            start.countDown();
+            List<Integer> statuses = new ArrayList<>();
+            for (Future<Integer> future : futures) {
+                statuses.add(future.get(30, TimeUnit.SECONDS));
+            }
+            return statuses;
+        } finally {
+            pool.shutdownNow();
+        }
     }
 
     @Test

@@ -248,6 +248,8 @@ public class RecipeService {
     public RecipeDetailVo createVersion(Long recipeId, RecipeVersionCreateRequest request) {
         LoginUser current = scopeService.current();
         MixRecipe recipe = requireAccessibleRecipe(recipeId, current);
+        // 锁定配方行：同配方并发新建版本串行化，避免版本号冲突
+        recipeRepository.findByIdAndTenantIdForUpdate(recipeId, recipe.getTenantId());
         MixRecipeVersion latest = versionRepository.findFirstByRecipeIdOrderByVersionNoDesc(recipeId).orElse(null);
         int nextNo = latest == null ? 1 : latest.getVersionNo() + 1;
         List<NormalizedItem> items;
@@ -309,6 +311,8 @@ public class RecipeService {
         if (!M3Constants.VERSION_PENDING_REVIEW.equals(version.getStatus())) {
             throw BizException.badRequest("仅待审版本可审批生效");
         }
+        // 锁定配方行：同配方多版本并发审批/失效串行化，保证仅一个生效版本
+        recipeRepository.findByIdAndTenantIdForUpdate(version.getRecipeId(), version.getTenantId());
         Instant now = Instant.now();
         List<MixRecipeVersion> versions = versionRepository.findByRecipeIdOrderByVersionNoDesc(version.getRecipeId());
         for (MixRecipeVersion other : versions) {
@@ -353,6 +357,8 @@ public class RecipeService {
         if (!M3Constants.VERSION_EFFECTIVE.equals(version.getStatus())) {
             throw BizException.badRequest("仅生效中版本可失效");
         }
+        // 锁定配方行：与审批/失效串行化
+        recipeRepository.findByIdAndTenantIdForUpdate(version.getRecipeId(), version.getTenantId());
         version.setStatus(M3Constants.VERSION_EXPIRED);
         version.setExpiredAt(Instant.now());
         version.setUpdatedBy(current.getId());
@@ -368,7 +374,9 @@ public class RecipeService {
     }
 
     public MixRecipeVersion requireAccessibleVersion(Long versionId, LoginUser current) {
-        MixRecipeVersion version = versionRepository.findByIdAndTenantId(versionId, scopeService.tenantId())
+        // 悲观写锁：版本编辑/提交/审批/驳回/失效串行化，避免覆盖数据或绕过状态机
+        MixRecipeVersion version = versionRepository
+                .findByIdAndTenantIdForUpdate(versionId, scopeService.tenantId())
                 .orElseThrow(() -> BizException.notFound("配方版本不存在"));
         MixRecipe recipe = recipeRepository.findByIdAndTenantId(version.getRecipeId(), scopeService.tenantId())
                 .orElseThrow(() -> BizException.notFound("配方不存在"));

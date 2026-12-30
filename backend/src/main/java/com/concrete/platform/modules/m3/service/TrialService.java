@@ -124,7 +124,8 @@ public class TrialService {
     @Transactional
     public TrialVo recordConclusion(Long id, TrialConclusionRequest request) {
         LoginUser current = scopeService.current();
-        TrialMix trial = trialRepository.findByIdAndTenantId(id, scopeService.tenantId())
+        // 悲观写锁：试配结论录入串行化，避免并发重复提交或覆盖
+        TrialMix trial = trialRepository.findByIdAndTenantIdForUpdate(id, scopeService.tenantId())
                 .orElseThrow(() -> BizException.notFound("试配记录不存在"));
         scopeService.assertSiteAccess(current, trial.getSiteId());
         if (!M3Constants.CONCLUSION_PENDING.equals(trial.getConclusion())) {

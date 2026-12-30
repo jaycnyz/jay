@@ -14,6 +14,7 @@ import java.util.Optional;
 public interface ArrivalAppointmentRepository extends JpaRepository<ArrivalAppointment, Long>,
         JpaSpecificationExecutor<ArrivalAppointment> {
     boolean existsByTenantIdAndAppointmentNo(Long tenantId, String appointmentNo);
+    Optional<ArrivalAppointment> findByIdAndTenantId(Long id, Long tenantId);
 
     /**
      * 悲观写锁查询到货预约：取消预约/过磅推进状态串行化，避免并发状态覆盖。

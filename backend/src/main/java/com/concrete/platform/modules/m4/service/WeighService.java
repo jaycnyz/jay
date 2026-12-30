@@ -229,22 +229,25 @@ public class WeighService {
         if (!SystemConstants.STATUS_ENABLED.equals(supplier.getStatus())) {
             throw BizException.badRequest("供应商已停用");
         }
+        // 全局加锁顺序：材料档案（已锁） -> 采购订单 -> 到货预约，避免与采购取消/编辑交叉持锁死锁
         PurchaseOrder order = null;
-        if (request.purchaseOrderId() != null) {
-            order = purchaseService.requirePurchaseOrder(request.purchaseOrderId(), current);
-        }
         ArrivalAppointment appointment = null;
         if (request.appointmentId() != null) {
-            appointment = purchaseService.requireAppointment(request.appointmentId(), current);
-            if (order == null) {
-                order = purchaseService.requirePurchaseOrder(appointment.getPurchaseOrderId(), current);
+            ArrivalAppointment preview = purchaseService.findAppointment(request.appointmentId(), current);
+            if (request.purchaseOrderId() != null
+                    && !request.purchaseOrderId().equals(preview.getPurchaseOrderId())) {
+                throw BizException.badRequest("到货预约与采购订单不匹配");
             }
+            order = purchaseService.requirePurchaseOrder(preview.getPurchaseOrderId(), current);
+            appointment = purchaseService.requireAppointment(request.appointmentId(), current);
             if (!appointment.getPurchaseOrderId().equals(order.getId())) {
                 throw BizException.badRequest("到货预约与采购订单不匹配");
             }
             if (!"PLANNED".equals(appointment.getStatus())) {
                 throw BizException.badRequest("到货预约状态不允许过磅");
             }
+        } else if (request.purchaseOrderId() != null) {
+            order = purchaseService.requirePurchaseOrder(request.purchaseOrderId(), current);
         }
         if (order != null) {
             if (!order.getMaterialId().equals(material.getId()) || !order.getSupplierId().equals(supplier.getId())) {

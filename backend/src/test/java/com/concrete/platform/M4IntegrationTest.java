@@ -1409,6 +1409,81 @@ class M4IntegrationTest extends AbstractIntegrationTest {
         assertThat(recipeStatus).isEqualTo(200);
     }
 
+    @Test
+    void concurrentWeighAndCancelPurchaseOrderDoNotDeadlock() throws Exception {
+        String adminToken = loginAsAdmin();
+        String suffix = uniqueSuffix();
+        long supplierId = createSupplier(adminToken, "SUP-DL-" + suffix, "死锁校验供应商", null);
+        long materialId = createMaterial(adminToken, "死锁校验材料-" + suffix, "CEMENT", "吨", 0, null);
+
+        // 多轮并发：过磅（仅带预约 ID，走 材料->订单->预约 加锁顺序）与取消采购单（订单->预约）同时执行
+        for (int round = 0; round < 3; round++) {
+            final int roundIdx = round;
+            MvcResult poResult = mockMvc.perform(post("/api/m4/purchase-orders")
+                            .header("Authorization", bearer(adminToken))
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content(json(Map.of(
+                                    "supplierId", supplierId,
+                                    "materialId", materialId,
+                                    "quantity", 50,
+                                    "unitPrice", 420,
+                                    "orderDate", "2026-12-30"
+                            ))))
+                    .andExpect(status().isOk())
+                    .andReturn();
+            long poId = readBody(poResult).path("data").path("id").asLong();
+            String poNo = readBody(poResult).path("data").path("orderNo").asText();
+            mockMvc.perform(post("/api/m4/purchase-orders/" + poId + "/confirm")
+                            .header("Authorization", bearer(adminToken)))
+                    .andExpect(status().isOk());
+            MvcResult apResult = mockMvc.perform(post("/api/m4/arrival-appointments")
+                            .header("Authorization", bearer(adminToken))
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content(json(Map.of(
+                                    "purchaseOrderId", poId,
+                                    "appointmentTime", "2026-12-31T02:00:00Z",
+                                    "vehicleNo", "京L" + roundIdx + suffix.substring(Math.max(0, suffix.length() - 4))
+                            ))))
+                    .andExpect(status().isOk())
+                    .andReturn();
+            long appointmentId = readBody(apResult).path("data").path("id").asLong();
+
+            List<Callable<Integer>> tasks = List.of(
+                    () -> mockMvc.perform(post("/api/m4/weighbills")
+                                    .header("Authorization", bearer(adminToken))
+                                    .contentType(MediaType.APPLICATION_JSON)
+                                    .content(json(weighPayload(materialId, supplierId, null, appointmentId,
+                                            "京L" + roundIdx, 20, 10, 10, "2026-12-31T02:10:00Z", null))))
+                            .andReturn().getResponse().getStatus(),
+                    () -> mockMvc.perform(post("/api/m4/purchase-orders/" + poId + "/cancel")
+                                    .header("Authorization", bearer(adminToken)))
+                            .andReturn().getResponse().getStatus()
+            );
+            List<Integer> statuses = runConcurrently(tasks);
+            // 两种串行结果：过磅成功→采购单 ARRIVED 取消被拒(400)；或取消成功(200)→过磅被拒(400)
+            assertThat(statuses).containsOnlyOnce(200);
+            assertThat(statuses.stream().filter(s -> s == 400).count()).isEqualTo(1);
+
+            MvcResult poQuery = mockMvc.perform(get("/api/m4/purchase-orders").param("keyword", poNo)
+                            .header("Authorization", bearer(adminToken)))
+                    .andExpect(status().isOk())
+                    .andReturn();
+            String poStatus = readBody(poQuery).path("data").path("list").get(0).path("status").asText();
+            MvcResult apQuery = mockMvc.perform(get("/api/m4/arrival-appointments")
+                            .param("purchaseOrderId", String.valueOf(poId))
+                            .header("Authorization", bearer(adminToken)))
+                    .andExpect(status().isOk())
+                    .andReturn();
+            String apStatus = readBody(apQuery).path("data").path("list").get(0).path("status").asText();
+            if ("ARRIVED".equals(poStatus)) {
+                assertThat(apStatus).isEqualTo("ARRIVED");
+            } else {
+                assertThat(poStatus).isEqualTo("CANCELLED");
+                assertThat(apStatus).isEqualTo("CANCELLED");
+            }
+        }
+    }
+
     // ---------- helpers ----------
 
     /**

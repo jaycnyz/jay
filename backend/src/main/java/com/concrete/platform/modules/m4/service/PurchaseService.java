@@ -123,12 +123,13 @@ public class PurchaseService {
     @Transactional
     public PurchaseVo update(Long id, PurchaseSaveRequest request) {
         LoginUser current = scopeService.current();
+        // 全局加锁顺序：材料档案 -> 采购订单 -> 到货预约（先锁材料再锁订单，避免与过磅交叉持锁死锁）
+        Supplier supplier = archiveService.requireSupplier(request.supplierId(), current);
+        MaterialArchive material = archiveService.requireMaterialForUpdate(request.materialId(), current);
         PurchaseOrder order = requirePurchaseOrder(id, current);
         if (!"DRAFT".equals(order.getStatus())) {
             throw BizException.badRequest("仅草稿采购订单可编辑");
         }
-        Supplier supplier = archiveService.requireSupplier(request.supplierId(), current);
-        MaterialArchive material = archiveService.requireMaterialForUpdate(request.materialId(), current);
         validatePair(supplier, material);
         validatePriceAndQuantity(request.quantity(), request.unitPrice());
         validateDates(request.orderDate(), request.expectedDate());
@@ -269,6 +270,16 @@ public class PurchaseService {
         // 悲观写锁：取消预约/过磅推进到货状态串行化
         ArrivalAppointment appointment = appointmentRepository
                 .findByIdAndTenantIdForUpdate(id, scopeService.tenantId())
+                .orElseThrow(() -> BizException.notFound("到货预约不存在"));
+        scopeService.assertSiteAccess(current, appointment.getSiteId());
+        return appointment;
+    }
+
+    /**
+     * 无锁读取到货预约：仅用于按全局锁顺序预先获取所属采购订单 ID（随后按 订单 -> 预约 顺序加锁）。
+     */
+    public ArrivalAppointment findAppointment(Long id, LoginUser current) {
+        ArrivalAppointment appointment = appointmentRepository.findByIdAndTenantId(id, scopeService.tenantId())
                 .orElseThrow(() -> BizException.notFound("到货预约不存在"));
         scopeService.assertSiteAccess(current, appointment.getSiteId());
         return appointment;
