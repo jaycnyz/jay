@@ -1,0 +1,57 @@
+混凝土智力工厂平台 · 定时代码审查问题清单
+审查日期：2026-12-31
+审查分支：feature/m0-foundation
+审查 HEAD：8c2c2bd25b63fac1b2eaec6a67f4f0f9ee4c013d（2026-12-30，fix(m4,m3): 修复 12-30 审查发现的并发死锁与状态机问题）
+基线提交：5bb1188（自 5bb1188 以来仅 8c2c2bd 一个提交，无后续新提交）
+审查方式：只读审查，未修改任何产品代码
+环境/技术栈：Spring Boot 3.5 + Spring Data JPA + PostgreSQL 17（集成测试使用内嵌 PostgreSQL），前端 Vue 3
+
+====================================================================
+一、问题清单
+====================================================================
+
+【高-01】配方版本“审批”与“失效”并发时仍会发生数据库死锁，导致接口 500、状态流转未能真正串行化
+严重级别：高（并发死锁，核心状态机在合法并发操作下必现失败）
+文件与位置：
+  1. backend/src/main/java/com/concrete/platform/modules/m3/service/RecipeService.java:307-335（approve 方法，第 310 行先锁版本行、第 315 行再锁配方行、第 317-326 行修改并保存其他生效版本）
+  2. backend/src/main/java/com/concrete/platform/modules/m3/service/RecipeService.java:353-367（expire 方法，第 356 行先锁版本行、第 361 行再锁配方行）
+  3. backend/src/main/java/com/concrete/platform/modules/m3/service/RecipeService.java:376-385（requireAccessibleVersion 先对 MixRecipeVersion 加 PESSIMISTIC_WRITE 锁）
+  4. backend/src/main/java/com/concrete/platform/modules/m3/repository/MixRecipeVersionRepository.java:22-24（版本行悲观写锁）
+  5. backend/src/main/java/com/concrete/platform/modules/m3/repository/MixRecipeRepository.java:22-24（配方行悲观写锁）
+
+问题说明：
+  本次修复试图通过“版本行锁 + 配方行锁”保证同一配方版本审批/失效串行化，但两类操作的加锁顺序与需要修改的行集合存在交叉，仍构成典型的 AB-BA 死锁：
+  - 配方 R 当前存在 V1（EFFECTIVE）和 V2（PENDING_REVIEW）。
+  - 事务 A 执行 V2 审批（approve）：先 SELECT ... FOR UPDATE 锁定 V2，再锁定配方 R；随后查询同配方所有版本，将 V1 置为 EXPIRED 并保存。Hibernate 在后续查询/flush（detail 查询前的 AUTO flush）时执行 UPDATE biz_mix_recipe_version ... WHERE id = V1，需要获取 V1 的行锁。
+  - 事务 B 同时执行 V1 失效（expire）：先 SELECT ... FOR UPDATE 锁定 V1，再尝试锁配方 R，被事务 A 阻塞。
+  - 此时事务 A 持有 R 等待 V1，事务 B 持有 V1 等待 R，形成死锁。PostgreSQL 死锁检测会中止其中一个事务并抛出 deadlock detected，接口返回 500（非业务 400），审批或失效随机失败。
+  这与 8c2c2bd 提交说明及 README「审批/失效/新建版本额外锁配方行，保证状态流转串行」「统一全局加锁顺序避免交叉持锁死锁」的结论不符；现有新增并发测试只覆盖了同一版本的并发提交/审批，未覆盖“同配方不同版本 approve 与 expire 并发”场景。
+  （说明：死锁发生后数据库会回滚被中止事务，暂未观察到脏数据；但核心配方版本审批/失效并发场景必然出现失败请求，属于确定的并发缺陷。）
+
+复现步骤（建议作为回归用例）：
+  1. 创建配方 R，并生成两个版本 V1、V2；提交并审批 V1 使其为 EFFECTIVE，提交 V2 使其为 PENDING_REVIEW。
+  2. 使用两个线程在 CountDownLatch 同时释放：
+     - 线程 A：POST /api/m3/recipe-versions/{V2}/approve
+     - 线程 B：POST /api/m3/recipe-versions/{V1}/expire
+  3. 重复多轮并发执行。
+
+预期结果：
+  两个写操作按统一顺序串行化执行，均应返回业务结果（一个成功；另一个按最新状态返回 400 业务提示），不出现数据库死锁/500。
+
+实际结果（静态分析结论，当前无 PG 运行环境未实测）：
+  两事务分别持有 V2/V1 与 R 的行锁并互相等待（A 等 V1、B 等 R），触发 PostgreSQL 死锁，其中一方事务被中止，接口返回 500。
+
+建议修复方向：
+  1. 统一配方聚合内的加锁顺序为「配方行 -> 版本行」：所有版本状态变更（updateVersion/submit/approve/reject/expire）以及 createVersion 均先按租户查询版本得到 recipeId（无锁读取或直接查询 recipeId），对 MixRecipe 行加 PESSIMISTIC_WRITE 锁，再对 MixRecipeVersion 行加写锁并重新校验状态。
+  2. approve 在持有配方锁后，对需要置为 EXPIRED 的其他生效版本也应确保先获取其版本行锁（或在统一「配方 -> 版本」顺序下修改），不得在持有配方锁时去等待被其他事务反向持有的版本行。
+  3. 保留“材料档案行按名称升序加锁”的既有顺序，并确认配方聚合操作仍为「配方/版本 -> 材料档案」，避免与 M4 材料改名校验产生新的循环等待。
+  4. 补充集成测试：同配方 V1 生效、V2 待审时并发执行 approve(V2) 与 expire(V1)，断言不出现 500/死锁（允许业务 400），且最终仅有一个版本处于 EFFECTIVE 或按预期全部失效，状态与版本历史一致。
+
+====================================================================
+二、本轮其余改动审查结论（未发现高/中危问题）
+====================================================================
+- M4 加锁顺序调整：PurchaseService.update 先锁材料档案再锁采购订单；WeighService.createWeigh 先锁材料，带预约时通过 findAppointment 无锁预读所属订单 ID，再按「采购订单 -> 到货预约」顺序加锁；PurchaseService.cancel 按「订单 -> 预约」加锁。与 M4 现有路径（入库、预约取消、采购创建）未发现新的循环等待。
+- TrialService.recordConclusion 对试配记录加 PESSIMISTIC_WRITE 锁，并发重复录入可被串行化拦截。
+- MixRecipeVersionRepository 移除未被引用的 findFirstByRecipeIdAndStatusOrderByVersionNoDesc，无残留引用。
+- README / 技术方案文档说明与本次代码改动基本一致（但上述高-01 使得“审批/失效完全串行化、无交叉持锁死锁”的表述目前不成立，修复后需同步复核）。
+- 测试数量统计：后端 @Test 共 73 个（与 README「Tests run: 73」一致；其中 SecurityHardeningIntegrationTest 实际 17 个，README 清单仍写 15 个，属低优先级文档描述偏差，未计入严重问题）。
