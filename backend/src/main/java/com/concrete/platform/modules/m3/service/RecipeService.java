@@ -311,8 +311,7 @@ public class RecipeService {
         if (!M3Constants.VERSION_PENDING_REVIEW.equals(version.getStatus())) {
             throw BizException.badRequest("仅待审版本可审批生效");
         }
-        // 锁定配方行：同配方多版本并发审批/失效串行化，保证仅一个生效版本
-        recipeRepository.findByIdAndTenantIdForUpdate(version.getRecipeId(), version.getTenantId());
+        // 配方行锁已在 requireAccessibleVersion 中按 配方 -> 版本 顺序获取，同配方多版本审批/失效串行化
         Instant now = Instant.now();
         List<MixRecipeVersion> versions = versionRepository.findByRecipeIdOrderByVersionNoDesc(version.getRecipeId());
         for (MixRecipeVersion other : versions) {
@@ -357,8 +356,7 @@ public class RecipeService {
         if (!M3Constants.VERSION_EFFECTIVE.equals(version.getStatus())) {
             throw BizException.badRequest("仅生效中版本可失效");
         }
-        // 锁定配方行：与审批/失效串行化
-        recipeRepository.findByIdAndTenantIdForUpdate(version.getRecipeId(), version.getTenantId());
+        // 配方行锁已在 requireAccessibleVersion 中按 配方 -> 版本 顺序获取，与审批/失效串行化
         version.setStatus(M3Constants.VERSION_EXPIRED);
         version.setExpiredAt(Instant.now());
         version.setUpdatedBy(current.getId());
@@ -374,14 +372,17 @@ public class RecipeService {
     }
 
     public MixRecipeVersion requireAccessibleVersion(Long versionId, LoginUser current) {
-        // 悲观写锁：版本编辑/提交/审批/驳回/失效串行化，避免覆盖数据或绕过状态机
-        MixRecipeVersion version = versionRepository
-                .findByIdAndTenantIdForUpdate(versionId, scopeService.tenantId())
+        // 统一锁顺序：先锁配方聚合根（MixRecipe），再锁版本行（MixRecipeVersion），
+        // 避免「审批 V2」与「失效 V1」等跨版本操作反向持锁导致数据库死锁。
+        long tenantId = scopeService.tenantId();
+        // 使用标量投影查询配方 ID，避免提前把版本实体载入持久化上下文导致加锁后状态不刷新
+        Long recipeId = versionRepository.findRecipeIdByIdAndTenantId(versionId, tenantId)
                 .orElseThrow(() -> BizException.notFound("配方版本不存在"));
-        MixRecipe recipe = recipeRepository.findByIdAndTenantId(version.getRecipeId(), scopeService.tenantId())
+        MixRecipe recipe = recipeRepository.findByIdAndTenantIdForUpdate(recipeId, tenantId)
                 .orElseThrow(() -> BizException.notFound("配方不存在"));
         scopeService.assertSiteAccess(current, recipe.getSiteId());
-        return version;
+        return versionRepository.findByIdAndTenantIdForUpdate(versionId, tenantId)
+                .orElseThrow(() -> BizException.notFound("配方版本不存在"));
     }
 
     private record NormalizedItem(String materialName, String materialCode, String materialType,

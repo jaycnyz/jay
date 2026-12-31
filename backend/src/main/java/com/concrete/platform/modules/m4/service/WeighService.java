@@ -233,12 +233,12 @@ public class WeighService {
         PurchaseOrder order = null;
         ArrivalAppointment appointment = null;
         if (request.appointmentId() != null) {
-            ArrivalAppointment preview = purchaseService.findAppointment(request.appointmentId(), current);
+            Long appointmentOrderId = purchaseService.findAppointmentOrderId(request.appointmentId(), current);
             if (request.purchaseOrderId() != null
-                    && !request.purchaseOrderId().equals(preview.getPurchaseOrderId())) {
+                    && !request.purchaseOrderId().equals(appointmentOrderId)) {
                 throw BizException.badRequest("到货预约与采购订单不匹配");
             }
-            order = purchaseService.requirePurchaseOrder(preview.getPurchaseOrderId(), current);
+            order = purchaseService.requirePurchaseOrder(appointmentOrderId, current);
             appointment = purchaseService.requireAppointment(request.appointmentId(), current);
             if (!appointment.getPurchaseOrderId().equals(order.getId())) {
                 throw BizException.badRequest("到货预约与采购订单不匹配");

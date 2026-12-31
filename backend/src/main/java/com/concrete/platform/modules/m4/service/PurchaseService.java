@@ -276,13 +276,14 @@ public class PurchaseService {
     }
 
     /**
-     * 无锁读取到货预约：仅用于按全局锁顺序预先获取所属采购订单 ID（随后按 订单 -> 预约 顺序加锁）。
+     * 无锁查询预约所属采购订单 ID（标量投影，不加载预约实体）：仅用于按全局锁顺序先锁订单再锁预约。
      */
-    public ArrivalAppointment findAppointment(Long id, LoginUser current) {
-        ArrivalAppointment appointment = appointmentRepository.findByIdAndTenantId(id, scopeService.tenantId())
+    public Long findAppointmentOrderId(Long id, LoginUser current) {
+        ArrivalAppointmentRepository.AppointmentOrderRef ref = appointmentRepository
+                .findOrderRefByIdAndTenantId(id, scopeService.tenantId())
                 .orElseThrow(() -> BizException.notFound("到货预约不存在"));
-        scopeService.assertSiteAccess(current, appointment.getSiteId());
-        return appointment;
+        scopeService.assertSiteAccess(current, ref.getSiteId());
+        return ref.getPurchaseOrderId();
     }
 
     /**

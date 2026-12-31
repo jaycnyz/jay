@@ -597,6 +597,73 @@ class M3IntegrationTest extends AbstractIntegrationTest {
     }
 
     @Test
+    void concurrentApproveV2AndExpireV1DoNotDeadlock() throws Exception {
+        String adminToken = loginAsAdmin();
+        String suffix = uniqueSuffix();
+
+        // 多轮复现：V1 已生效、V2 待审，并发执行「审批 V2」与「失效 V1」，不得出现死锁 500
+        for (int round = 0; round < 3; round++) {
+            JsonNode created = createRecipe(adminToken, "REC-DL-" + suffix + "-" + round, null, "C30", "180±20mm",
+                    null, List.of(item("水泥", "CEMENT", null, 300, 0, 0)), "并发死锁");
+            long recipeId = created.path("recipe").path("id").asLong();
+            long v1Id = created.path("versions").get(0).path("id").asLong();
+            submitAndApprove(adminToken, v1Id);
+
+            MvcResult v2Result = mockMvc.perform(post("/api/m3/recipes/" + recipeId + "/versions")
+                            .header("Authorization", bearer(adminToken))
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content(json(Map.of(
+                                    "changeNote", "V2 待审",
+                                    "items", List.of(item("水泥", "CEMENT", null, 310, 0, 0))
+                            ))))
+                    .andExpect(status().isOk())
+                    .andReturn();
+            long v2Id = 0;
+            for (JsonNode version : readBody(v2Result).path("data").path("versions")) {
+                if (version.path("versionNo").asInt() == 2) {
+                    v2Id = version.path("id").asLong();
+                }
+            }
+            assertThat(v2Id).isPositive();
+            final long v2VersionId = v2Id;
+            mockMvc.perform(post("/api/m3/recipe-versions/" + v2VersionId + "/submit")
+                            .header("Authorization", bearer(adminToken)))
+                    .andExpect(status().isOk());
+
+            List<Callable<Integer>> tasks = List.of(
+                    () -> mockMvc.perform(post("/api/m3/recipe-versions/" + v2VersionId + "/approve")
+                                    .header("Authorization", bearer(adminToken)))
+                            .andReturn().getResponse().getStatus(),
+                    () -> mockMvc.perform(post("/api/m3/recipe-versions/" + v1Id + "/expire")
+                                    .header("Authorization", bearer(adminToken)))
+                            .andReturn().getResponse().getStatus()
+            );
+            List<Integer> statuses = runConcurrently(tasks);
+            assertThat(statuses).doesNotContain(500);
+            // 审批 V2 一定成功；失效 V1 若先执行则成功，否则因 V1 已被审批流程置为失效返回 400
+            assertThat(statuses.get(0)).isEqualTo(200);
+            assertThat(statuses.get(1)).isIn(200, 400);
+
+            MvcResult detail = mockMvc.perform(get("/api/m3/recipes/" + recipeId)
+                            .header("Authorization", bearer(adminToken)))
+                    .andExpect(status().isOk())
+                    .andReturn();
+            String v1Status = null;
+            String v2Status = null;
+            for (JsonNode version : readBody(detail).path("data").path("versions")) {
+                if (version.path("id").asLong() == v1Id) {
+                    v1Status = version.path("status").asText();
+                }
+                if (version.path("id").asLong() == v2Id) {
+                    v2Status = version.path("status").asText();
+                }
+            }
+            assertThat(v1Status).isEqualTo("EXPIRED");
+            assertThat(v2Status).isEqualTo("EFFECTIVE");
+        }
+    }
+
+    @Test
     void concurrentTrialConclusionIsRecordedOnce() throws Exception {
         String adminToken = loginAsAdmin();
         String suffix = uniqueSuffix();

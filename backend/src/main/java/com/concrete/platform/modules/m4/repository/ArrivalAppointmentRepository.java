@@ -14,7 +14,19 @@ import java.util.Optional;
 public interface ArrivalAppointmentRepository extends JpaRepository<ArrivalAppointment, Long>,
         JpaSpecificationExecutor<ArrivalAppointment> {
     boolean existsByTenantIdAndAppointmentNo(Long tenantId, String appointmentNo);
-    Optional<ArrivalAppointment> findByIdAndTenantId(Long id, Long tenantId);
+
+    /**
+     * 仅查询预约所属订单与站点（标量投影，不加载预约实体），用于按 材料 -> 订单 -> 预约 顺序加锁。
+     */
+    @Query("select a.purchaseOrderId as purchaseOrderId, a.siteId as siteId from ArrivalAppointment a "
+            + "where a.id = :id and a.tenantId = :tenantId")
+    Optional<AppointmentOrderRef> findOrderRefByIdAndTenantId(@Param("id") Long id, @Param("tenantId") Long tenantId);
+
+    interface AppointmentOrderRef {
+        Long getPurchaseOrderId();
+
+        Long getSiteId();
+    }
 
     /**
      * 悲观写锁查询到货预约：取消预约/过磅推进状态串行化，避免并发状态覆盖。
@@ -28,7 +40,7 @@ public interface ArrivalAppointmentRepository extends JpaRepository<ArrivalAppoi
      */
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("select a from ArrivalAppointment a where a.tenantId = :tenantId "
-            + "and a.purchaseOrderId = :purchaseOrderId and a.status = :status")
+            + "and a.purchaseOrderId = :purchaseOrderId and a.status = :status order by a.id asc")
     List<ArrivalAppointment> findByTenantIdAndPurchaseOrderIdAndStatusForUpdate(
             @Param("tenantId") Long tenantId, @Param("purchaseOrderId") Long purchaseOrderId,
             @Param("status") String status);

@@ -16,6 +16,12 @@ public interface MixRecipeVersionRepository extends JpaRepository<MixRecipeVersi
     Optional<MixRecipeVersion> findByIdAndTenantId(Long id, Long tenantId);
 
     /**
+     * 仅查询版本所属配方 ID（标量投影，不加载版本实体），用于先锁配方聚合根再锁版本行。
+     */
+    @Query("select v.recipeId from MixRecipeVersion v where v.id = :id and v.tenantId = :tenantId")
+    Optional<Long> findRecipeIdByIdAndTenantId(@Param("id") Long id, @Param("tenantId") Long tenantId);
+
+    /**
      * 悲观写锁查询配方版本：版本编辑/提交/审批/驳回/失效串行化，避免覆盖数据或绕过状态机。
      */
     @Lock(LockModeType.PESSIMISTIC_WRITE)
