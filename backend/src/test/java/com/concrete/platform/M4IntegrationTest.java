@@ -1484,6 +1484,174 @@ class M4IntegrationTest extends AbstractIntegrationTest {
         }
     }
 
+    @Test
+    void createAppointmentLocksMaterialBeforePurchaseOrder() throws Exception {
+        String adminToken = loginAsAdmin();
+        String suffix = uniqueSuffix();
+        long supplierId = createSupplier(adminToken, "SUP-AL-" + suffix, "预约锁顺序供应商", null);
+        long materialId = createMaterial(adminToken, "预约锁顺序材料-" + suffix, "CEMENT", "吨", 0, null);
+        MvcResult poResult = mockMvc.perform(post("/api/m4/purchase-orders")
+                        .header("Authorization", bearer(adminToken))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json(Map.of(
+                                "supplierId", supplierId,
+                                "materialId", materialId,
+                                "quantity", 50,
+                                "unitPrice", 420,
+                                "orderDate", "2027-01-01"
+                        ))))
+                .andExpect(status().isOk())
+                .andReturn();
+        long poId = readBody(poResult).path("data").path("id").asLong();
+        mockMvc.perform(post("/api/m4/purchase-orders/" + poId + "/confirm")
+                        .header("Authorization", bearer(adminToken)))
+                .andExpect(status().isOk());
+
+        ExecutorService pool = Executors.newFixedThreadPool(3);
+        CountDownLatch locked = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        Future<?> holder = pool.submit(() -> {
+            new TransactionTemplate(transactionManager).executeWithoutResult(status -> {
+                jdbcTemplate.queryForObject("select id from biz_material_archive where id = ? for update",
+                        Long.class, materialId);
+                locked.countDown();
+                try {
+                    release.await(15, TimeUnit.SECONDS);
+                } catch (InterruptedException ex) {
+                    Thread.currentThread().interrupt();
+                }
+            });
+            return null;
+        });
+        try {
+            assertThat(locked.await(5, TimeUnit.SECONDS)).isTrue();
+            // 材料行被外部事务持锁时，创建到货预约应先阻塞在材料锁，而不是先持有采购订单锁
+            Future<Integer> appointmentFuture = pool.submit(() -> mockMvc.perform(post("/api/m4/arrival-appointments")
+                            .header("Authorization", bearer(adminToken))
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content(json(Map.of(
+                                    "purchaseOrderId", poId,
+                                    "appointmentTime", "2027-01-02T02:00:00Z",
+                                    "vehicleNo", "京N00001"
+                            ))))
+                    .andReturn().getResponse().getStatus());
+            Thread.sleep(400);
+            assertThat(appointmentFuture.isDone()).isFalse();
+
+            // 此时取消采购单（仅锁订单行）应立即成功；若预约创建先锁订单则会阻塞导致超时
+            Future<Integer> cancelFuture = pool.submit(() -> mockMvc.perform(post("/api/m4/purchase-orders/" + poId + "/cancel")
+                            .header("Authorization", bearer(adminToken)))
+                    .andReturn().getResponse().getStatus());
+            assertThat(cancelFuture.get(5, TimeUnit.SECONDS)).isEqualTo(200);
+
+            release.countDown();
+            // 材料锁释放后预约创建获取材料锁 -> 订单锁，看到订单已取消返回 400
+            assertThat(appointmentFuture.get(10, TimeUnit.SECONDS)).isEqualTo(400);
+            holder.get(10, TimeUnit.SECONDS);
+        } finally {
+            release.countDown();
+            pool.shutdownNow();
+        }
+    }
+
+    @Test
+    void concurrentCreateAppointmentWithWeighAndPurchaseEdit() throws Exception {
+        String adminToken = loginAsAdmin();
+        String suffix = uniqueSuffix();
+        long supplierId = createSupplier(adminToken, "SUP-CA-" + suffix, "预约并发供应商", null);
+        long materialId = createMaterial(adminToken, "预约并发材料-" + suffix, "CEMENT", "吨", 0, null);
+
+        for (int round = 0; round < 3; round++) {
+            final int roundIdx = round;
+            MvcResult poResult = mockMvc.perform(post("/api/m4/purchase-orders")
+                            .header("Authorization", bearer(adminToken))
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content(json(Map.of(
+                                    "supplierId", supplierId,
+                                    "materialId", materialId,
+                                    "quantity", 50,
+                                    "unitPrice", 420,
+                                    "orderDate", "2027-01-01"
+                            ))))
+                    .andExpect(status().isOk())
+                    .andReturn();
+            long poId = readBody(poResult).path("data").path("id").asLong();
+            String poNo = readBody(poResult).path("data").path("orderNo").asText();
+            mockMvc.perform(post("/api/m4/purchase-orders/" + poId + "/confirm")
+                            .header("Authorization", bearer(adminToken)))
+                    .andExpect(status().isOk());
+            MvcResult existingAp = mockMvc.perform(post("/api/m4/arrival-appointments")
+                            .header("Authorization", bearer(adminToken))
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content(json(Map.of(
+                                    "purchaseOrderId", poId,
+                                    "appointmentTime", "2027-01-02T02:00:00Z",
+                                    "vehicleNo", "京W" + roundIdx
+                            ))))
+                    .andExpect(status().isOk())
+                    .andReturn();
+            long existingAppointmentId = readBody(existingAp).path("data").path("id").asLong();
+            MvcResult draftPo = mockMvc.perform(post("/api/m4/purchase-orders")
+                            .header("Authorization", bearer(adminToken))
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content(json(Map.of(
+                                    "supplierId", supplierId,
+                                    "materialId", materialId,
+                                    "quantity", 30,
+                                    "unitPrice", 410,
+                                    "orderDate", "2027-01-01"
+                            ))))
+                    .andExpect(status().isOk())
+                    .andReturn();
+            long draftPoId = readBody(draftPo).path("data").path("id").asLong();
+
+            // 并发：创建新到货预约、过磅（使用已有预约）、编辑另一草稿采购单，三者共享同一材料行
+            List<Callable<Integer>> tasks = List.of(
+                    () -> mockMvc.perform(post("/api/m4/arrival-appointments")
+                                    .header("Authorization", bearer(adminToken))
+                                    .contentType(MediaType.APPLICATION_JSON)
+                                    .content(json(Map.of(
+                                            "purchaseOrderId", poId,
+                                            "appointmentTime", "2027-01-02T03:00:00Z",
+                                            "vehicleNo", "京M" + roundIdx
+                                    ))))
+                            .andReturn().getResponse().getStatus(),
+                    () -> mockMvc.perform(post("/api/m4/weighbills")
+                                    .header("Authorization", bearer(adminToken))
+                                    .contentType(MediaType.APPLICATION_JSON)
+                                    .content(json(weighPayload(materialId, supplierId, poId, existingAppointmentId,
+                                            "京W" + roundIdx, 20, 10, 10, "2027-01-02T02:10:00Z", null))))
+                            .andReturn().getResponse().getStatus(),
+                    () -> mockMvc.perform(put("/api/m4/purchase-orders/" + draftPoId)
+                                    .header("Authorization", bearer(adminToken))
+                                    .contentType(MediaType.APPLICATION_JSON)
+                                    .content(json(Map.of(
+                                            "supplierId", supplierId,
+                                            "materialId", materialId,
+                                            "quantity", 35,
+                                            "unitPrice", 415,
+                                            "orderDate", "2027-01-01"
+                                    ))))
+                            .andReturn().getResponse().getStatus()
+            );
+            List<Integer> statuses = runConcurrently(tasks);
+            assertThat(statuses).doesNotContain(500);
+            assertThat(statuses.get(0)).isIn(200, 400);
+            assertThat(statuses.get(1)).isEqualTo(200);
+            assertThat(statuses.get(2)).isEqualTo(200);
+
+            mockMvc.perform(get("/api/m4/purchase-orders").param("keyword", poNo)
+                            .header("Authorization", bearer(adminToken)))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.data.list[0].status").value("ARRIVED"));
+            mockMvc.perform(get("/api/m4/arrival-appointments").param("purchaseOrderId", String.valueOf(poId))
+                            .header("Authorization", bearer(adminToken)))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.data.list[?(@.id == " + existingAppointmentId + ")].status")
+                            .value(org.hamcrest.Matchers.contains("ARRIVED")));
+        }
+    }
+
     // ---------- helpers ----------
 
     /**

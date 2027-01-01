@@ -354,9 +354,12 @@ public class StockService {
                 throw BizException.badRequest("配方中不存在材料：" + overrideName);
             }
         }
-        // 按材料 ID 升序统一加锁，避免并发倒冲不同材料顺序造成死锁
+        // 按材料 ID 升序统一加锁：先锁各材料全部批次（Batch -> Stock），再逐材料扣减库存；
+        // 库存流水插入时外键会隐式锁批次/材料，先持批次锁避免与退货/盘点/入库反向持锁死锁
         lines.stream().map(line -> line.material().getId()).distinct().sorted()
-                .forEach(materialId -> stockRepository.findByMaterialForUpdate(tenantId, task.getSiteId(), materialId));
+                .forEach(materialId -> batchRepository
+                        .findByTenantIdAndSiteIdAndMaterialIdOrderByIdAscForUpdate(
+                                tenantId, task.getSiteId(), materialId));
         Instant occurredAt = Instant.now();
         List<MaterialIssue> created = new ArrayList<>();
         for (BackflushLine line : lines) {
@@ -662,12 +665,18 @@ public class StockService {
                 .orElseThrow(() -> BizException.notFound("材料档案不存在"));
         List<InventoryStock> rows;
         if (preferredBatchId != null) {
+            // 先锁定批次行（已持锁调用方重入；手工指定批次时补齐），再锁库存行，保持 Batch -> Stock 顺序
+            batchRepository.findByIdAndTenantIdForUpdate(preferredBatchId, material.getTenantId())
+                    .orElseThrow(() -> BizException.badRequest("批次不存在"));
             // 悲观写锁锁定指定批次库存行，防止并发超扣
             InventoryStock stock = stockRepository
                     .findForUpdate(material.getTenantId(), siteId, materialId, preferredBatchId)
                     .orElseThrow(() -> BizException.badRequest("批次库存不存在"));
             rows = List.of(stock);
         } else {
+            // FIFO：按批次 ID 升序先锁材料全部批次，再按 batchId 升序锁库存行，避免外键隐式锁死锁
+            batchRepository.findByTenantIdAndSiteIdAndMaterialIdOrderByIdAscForUpdate(
+                    material.getTenantId(), siteId, materialId);
             // 按 batchId 升序加锁锁定材料全部批次库存，保证 FIFO 扣减与并发操作串行化
             rows = stockRepository.findByMaterialForUpdate(
                     material.getTenantId(), siteId, materialId);

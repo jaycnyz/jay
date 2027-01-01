@@ -8,6 +8,7 @@ import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
+import java.util.List;
 import java.util.Optional;
 
 public interface MaterialBatchRepository extends JpaRepository<MaterialBatch, Long>,
@@ -23,4 +24,14 @@ public interface MaterialBatchRepository extends JpaRepository<MaterialBatch, Lo
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("select b from MaterialBatch b where b.id = :id and b.tenantId = :tenantId")
     Optional<MaterialBatch> findByIdAndTenantIdForUpdate(@Param("id") Long id, @Param("tenantId") Long tenantId);
+
+    /**
+     * 按批次 ID 升序锁定某材料全部批次：FIFO 出库/倒冲在扣减库存前先按 Batch -> Stock 顺序加锁，
+     * 与退货/盘点/损耗/入库的批次锁顺序一致，避免库存流水外键隐式锁导致死锁。
+     */
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("select b from MaterialBatch b where b.tenantId = :tenantId and b.siteId = :siteId "
+            + "and b.materialId = :materialId order by b.id asc")
+    List<MaterialBatch> findByTenantIdAndSiteIdAndMaterialIdOrderByIdAscForUpdate(
+            @Param("tenantId") Long tenantId, @Param("siteId") Long siteId, @Param("materialId") Long materialId);
 }

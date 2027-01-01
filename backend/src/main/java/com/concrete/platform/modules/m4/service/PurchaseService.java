@@ -230,6 +230,14 @@ public class PurchaseService {
     public AppointmentVo createAppointment(AppointmentCreateRequest request) {
         LoginUser current = scopeService.current();
         long tenantId = scopeService.tenantId();
+        // 全局锁顺序：材料档案 -> 采购订单 -> 到货预约。
+        // 预约插入时外键检查会隐式对 material_id/purchase_order_id 加 FOR KEY SHARE 锁，
+        // 必须先显式锁材料再锁订单，避免与过磅/采购编辑（材料 -> 订单）交叉持锁死锁。
+        PurchaseOrderRepository.OrderMaterialRef orderRef = orderRepository
+                .findMaterialRefByIdAndTenantId(request.purchaseOrderId(), tenantId)
+                .orElseThrow(() -> BizException.notFound("采购订单不存在"));
+        scopeService.assertSiteAccess(current, orderRef.getSiteId());
+        archiveService.requireMaterialForUpdate(orderRef.getMaterialId(), current);
         PurchaseOrder order = requirePurchaseOrder(request.purchaseOrderId(), current);
         if (!"CONFIRMED".equals(order.getStatus())) {
             throw BizException.badRequest("仅已下单确认的采购订单可创建到货预约");

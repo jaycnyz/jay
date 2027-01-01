@@ -300,14 +300,20 @@ public class WeighService {
     public InspectionVo createInspection(InspectionCreateRequest request) {
         LoginUser current = scopeService.current();
         long tenantId = scopeService.tenantId();
-        WeighRecord weigh = weighRepository.findByIdAndTenantId(request.weighRecordId(), tenantId)
+        // 锁定过磅单：并发检验串行化，避免重复创建批次触发唯一约束冲突
+        WeighRecord weigh = weighRepository.findByIdAndTenantIdForUpdate(request.weighRecordId(), tenantId)
                 .orElseThrow(() -> BizException.notFound("过磅单不存在"));
         scopeService.assertSiteAccess(current, weigh.getSiteId());
         if (!"WEIGHED".equals(weigh.getStatus()) || batchRepository.existsByWeighRecordId(weigh.getId())) {
             throw BizException.badRequest("该磅单已检验/已入库/已退货，不能重复检验");
         }
-        MaterialArchive material = materialRepository.findByIdAndTenantId(weigh.getMaterialId(), tenantId)
+        // 全局锁顺序：过磅单 -> 材料档案 -> 采购订单；批次插入的外键检查会隐式锁定材料/订单，先显式加锁避免死锁
+        MaterialArchive material = materialRepository.findByIdAndTenantIdForUpdate(weigh.getMaterialId(), tenantId)
                 .orElseThrow(() -> BizException.notFound("材料档案不存在"));
+        scopeService.assertSiteAccess(current, material.getSiteId());
+        if (weigh.getPurchaseOrderId() != null) {
+            purchaseService.requirePurchaseOrder(weigh.getPurchaseOrderId(), current);
+        }
         String conclusion = request.conclusion() == null ? "" : request.conclusion().trim().toUpperCase();
         if (!"PASS".equals(conclusion) && !"FAIL".equals(conclusion)) {
             throw BizException.badRequest("检验结论仅支持 PASS / FAIL");
