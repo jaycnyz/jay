@@ -1,0 +1,118 @@
+混凝土智力工厂平台 · 定时代码审查问题清单
+审查日期：2027-01-01
+审查分支：feature/m0-foundation（团队仓库 jay / jaycnyz/jay）
+审查 HEAD：df140beb62a32539950dd273ac3b93548aafd1f9（2026-12-31，fix(m3,m4): 修复配方版本审批/失效反向持锁死锁并统一锁顺序）
+审查基线：8c2c2bd25b63fac1b2eaec6a67f4f0f9ee4c013d（2026-12-30）
+基线后新提交：
+  1. d6f5db9（2026-12-31，feat: update workspace）：仅新增上一轮审查问题清单文本文件，无业务代码改动
+  2. df140be（2026-12-31）：本次重点审查提交（M3 配方版本锁顺序修复、M4 过磅预读标量投影、锁顺序审计与文档、新增并发测试）
+审查方式：只读审查，未修改任何业务代码；在临时克隆目录运行后端测试、前端构建，并做数据库锁行为探针验证
+环境/技术栈：JDK 17 + Maven 离线仓库（/home/trae/tools）、Spring Boot 3.5 + Spring Data JPA + 内嵌 PostgreSQL、Node.js 22 + npm 10
+yz 仓库：当前无读取权限，按要求跳过
+
+====================================================================
+一、验证执行结果（已验证事实）
+====================================================================
+1. 后端全量测试：cd backend && mvn -B -o test
+   结果：Tests run: 74, Failures: 0, Errors: 0, Skipped: 0，BUILD SUCCESS（约 52s）。
+   其中 M3IntegrationTest 9 例、M4IntegrationTest 18 例，与 README 声明一致。
+2. 前端类型检查与构建：cd frontend && npm ci && npm run build
+   结果：vue-tsc --noEmit 与 vite build 均成功（仅 Element Plus 主包 >500kB 体积提示，非错误）。
+3. 锁行为探针（仅在 /tmp 临时测试中执行，未写入仓库，执行后已删除）：
+   - 在测试用内嵌 PostgreSQL 上以两个独立事务强制构造交错：
+     事务 A：SELECT 材料 FOR UPDATE → 再请求 SELECT 采购订单 FOR UPDATE；
+     事务 B：SELECT 采购订单 FOR UPDATE → INSERT 到货预约（触发外键检查隐式获取材料 FOR KEY SHARE）。
+     结果：PostgreSQL 报 "deadlock detected"，事务 A 抛出 PessimisticLockingFailureException，事务 B 成功。
+     已验证：到货预约 INSERT 的外键检查会对材料行加 FOR KEY SHARE 锁，并与「先材料后订单」的 FOR UPDATE 顺序构成死锁环。
+   - 接口级并发探针（创建到货预约 vs 创建过磅单，同一采购订单/材料，15 轮）未复现 500（时序窗口较窄，属概率触发）；
+     数据库层死锁环已被强制复现，故下述中-01 判定为真实并发缺陷，而非纯推测。
+
+====================================================================
+二、问题清单
+====================================================================
+
+【中-01】M4「创建到货预约」持采购订单锁后插入预约，隐式获取材料外键锁，与「材料 -> 采购订单」加锁顺序构成死锁环；df140be 的 M3/M4 悲观锁调用点审计未覆盖该隐式锁路径
+严重级别：中（真实数据库死锁，特定并发时序下接口返回 500；PG 会中止其中一方事务，未发现脏数据；时序窗口较窄）
+文件与位置：
+  1. backend/src/main/java/com/concrete/platform/modules/m4/service/PurchaseService.java:229-254
+     （createAppointment：第 233 行 requirePurchaseOrder 先对采购订单加 PESSIMISTIC_WRITE 锁；第 252 行 appointmentRepository.save 插入到货预约）
+  2. backend/src/main/java/com/concrete/platform/modules/m4/service/WeighService.java:213-251
+     （createWeigh：第 217 行先对材料档案加 PESSIMISTIC_WRITE 锁；第 241/250 行再对采购订单加锁）
+  3. backend/src/main/java/com/concrete/platform/modules/m4/service/PurchaseService.java:124-129
+     （update：第 128 行先锁材料，第 129 行再锁采购订单）
+  4. backend/src/main/resources/db/migration/V9__m4_material_inventory.sql:77
+     （biz_arrival_appointment.material_id BIGINT NOT NULL REFERENCES biz_material_archive (id)，INSERT 时触发外键 FOR KEY SHARE 检查）
+  5. docs/技术方案-v0.1.md:766-776 与 README.md:245-248
+     （审计结论宣称全局顺序为 MaterialArchive -> PurchaseOrder -> ArrivalAppointment，并称 M3/M4 悲观锁调用点已统一审计，但未登记/处理本路径的隐式外键锁）
+
+问题说明：
+  df140be 声称已完成 M3/M4 悲观锁调用点审计并统一全局加锁顺序为
+  「MixRecipe -> MixRecipeVersion -> MaterialArchive -> PurchaseOrder -> ArrivalAppointment」。
+  但「创建到货预约」路径的实际加锁顺序是「采购订单（显式）-> 材料档案（INSERT 子表外键检查隐式 FOR KEY SHARE）」：
+  - 事务 A（过磅，WeighService.createWeigh，仅传 purchaseOrderId、不带 appointmentId）：
+    先 SELECT ... FOR UPDATE 锁定材料档案 M，再请求锁定采购订单 PO。
+  - 事务 B（创建到货预约，PurchaseService.createAppointment）：
+    先 SELECT ... FOR UPDATE 锁定采购订单 PO，随后 INSERT biz_arrival_appointment；
+    该表 material_id 外键指向 biz_material_archive，PostgreSQL 外键检查会隐式对材料行 M 申请 FOR KEY SHARE 锁，
+    而 FOR KEY SHARE 与事务 A 持有的 FOR UPDATE 冲突。
+  当 A 已持 M、B 已持 PO 时：A 等 PO，B 等 M，形成 AB-BA 死锁，PostgreSQL 检测后中止其中一个事务，接口返回 500。
+  同理，PurchaseService.update（先材料后订单）与 createAppointment 并发时也存在同一锁环（即使 update 后续会因订单状态非草稿返回 400，锁等待仍发生在状态校验之前）。
+  该问题并非 df140be 新引入（材料优先锁在 8c2c2bd 引入），但 df140be 的审计与文档结论称已统一所有调用点顺序，实际遗漏了「子表 INSERT 外键隐式锁」这一类调用点，审计不完整。
+
+复现步骤（数据库层已强制复现；接口层为时序窗口）：
+  1. 准备供应商 S、材料 M、采购订单 PO（CONFIRMED，materialId=M）。
+  2. 并发发起两个合法请求：
+     - 线程 A：POST /api/m4/weighbills，materialId=M、supplierId=S、purchaseOrderId=PO.id（不带 appointmentId）
+     - 线程 B：POST /api/m4/arrival-appointments，purchaseOrderId=PO.id
+  3. 当 A 已锁定材料 M、B 已锁定采购订单 PO 且 B 执行预约 INSERT 外键检查时触发死锁。
+
+预期结果：
+  两个写操作按统一顺序串行化执行，均返回业务结果（成功 200 或状态校验失败 400），不出现数据库死锁/500。
+
+实际结果：
+  数据库层强制交错已验证：PostgreSQL 抛出 deadlock detected，事务 A 回滚（接口对应 500），事务 B 成功。
+  接口级 15 轮并发探针未命中（需 A 在锁材料后、请求订单前的极短窗口内被 B 抢先取得订单锁），属概率触发缺陷。
+
+修复建议：
+  1. 在 PurchaseService.createAppointment 中遵循「材料 -> 采购订单」顺序：
+     先用无锁标量查询（或普通查询）读取订单的 materialId/siteId（仅用于确定锁对象），
+     调用 archiveService.requireMaterialForUpdate(orderMaterialId, current) 锁定材料行，
+     再调用 requirePurchaseOrder(request.purchaseOrderId(), current) 加订单锁并重新校验订单状态与站点/材料一致性。
+  2. 或将到货预约的外键检查改为不阻塞材料 FOR UPDATE 的方式不可取（不建议删外键）；
+     推荐按上述方式统一显式加锁顺序，并在文档中补充「子表 INSERT 的外键 FOR KEY SHARE 锁同样属于加锁序列，须纳入全局顺序」。
+  3. 补充回归测试：同采购订单/材料下并发「创建到货预约」与「带 purchaseOrderId 的过磅创建」多轮执行，断言不出现 500 且订单/预约状态一致；
+     同时可补充并发「创建到货预约」与「编辑草稿采购订单」的用例。
+  4. 复核其它持有父表写锁后 INSERT 引用其他父表子记录的路径（本次已核对：试配创建引用配方+版本时配方外键先检查，未复现死锁；库存/流水/领用等引用材料的 INSERT 当前无「持材料后等待批次/库存/任务」的反向路径）。
+
+====================================================================
+三、df140be 重点修复核对结论（未发现其它高/中危问题）
+====================================================================
+1. M3 配方版本审批/失效死锁修复（结论：已真正消除原死锁，静态分析 + 全量测试通过）
+   - RecipeService.requireAccessibleVersion（第 374-386 行）改为：
+     标量投影查询 recipeId -> 对 MixRecipe 加 PESSIMISTIC_WRITE -> 校验站点权限 -> 对 MixRecipeVersion 加 PESSIMISTIC_WRITE。
+   - updateVersion/submit/approve/reject/expire 全部经由 requireAccessibleVersion，createVersion 先锁配方行再建版本；
+     所有版本写路径统一为「Recipe -> Version」。
+   - approve 在持有配方锁后修改 V1（置 EXPIRED）时，其他任何写 V1 的事务都必须先取得同一配方锁，故不会再出现
+     「A 持 V2 等 V1、B 持 V1 等配方」的反向持锁；原高-01 场景消除。
+   - 已核对 MixRecipeVersion 的所有写入路径仅存在于 RecipeService，无绕过配方锁的直接更新/原生 SQL。
+2. M4 过磅预读预约改为标量投影（结论：修复正确）
+   - PurchaseService.findAppointmentOrderId（第 281-287 行）与 ArrivalAppointmentRepository.findOrderRefByIdAndTenantId
+     （第 18-26 行）仅查询 purchaseOrderId/siteId，不加载预约实体，避免持久化上下文缓存旧状态导致加锁后状态不刷新；
+     WeighService.createWeigh（第 236-242 行）先按投影结果锁订单、再锁预约并二次校验 purchaseOrderId 一致，逻辑正确。
+   - ArrivalAppointmentRepository 删除未使用的 findByIdAndTenantId，全仓库无残留引用；锁查询增加 order by a.id asc，符合固定加锁顺序。
+3. 并发测试覆盖（结论：已覆盖目标场景，测试通过；存在轻微可改进点，属低优先级）
+   - M3IntegrationTest.concurrentApproveV2AndExpireV1DoNotDeadlock（第 600-665 行）：
+     V1 生效、V2 待审，3 轮并发 approve(V2) 与 expire(V1)，断言无 500、approve 为 200、expire 为 200/400，
+     最终 V1=EXPIRED、V2=EFFECTIVE，覆盖了 12-31 审查指出的场景。
+   - 轻微不足（不计入问题清单）：并发交错依赖线程调度与 3 轮重复，属概率触发；可考虑增加轮次或引入确定性栅栏，
+     但当前用例在旧代码下会因 500 失败，具备回归价值。
+4. 文档与统计
+   - README 测试总数 74、M3 9 例与实测一致；技术方案 14.3 锁顺序说明与 M3 代码一致（但见中-01，M4 审计结论遗漏外键隐式锁路径）。
+   - 低优先级文档偏差（基线已存在，非本批引入）：README 仍写 SecurityHardeningIntegrationTest（15），实际该类 @Test 为 17 个。
+
+====================================================================
+四、总体结论
+====================================================================
+- 2026-12-31 高危并发死锁（M3 审批 V2 与失效 V1 反向持锁）的修复有效，锁顺序已统一，全量后端 74 例测试与前端构建均通过。
+- 但 df140be 宣称完成的 M3/M4 悲观锁调用点审计仍遗漏 1 条外键隐式锁路径，形成 1 项中危并发死锁缺陷（中-01，M4 创建到货预约 vs 过磅/编辑采购订单）。
+- 处理建议：修复中-01 并补充对应并发回归测试后复审；其余改动未发现高/中危问题。
