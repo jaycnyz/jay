@@ -1,0 +1,150 @@
+混凝土智力工厂平台 · 定时代码审查问题清单
+审查日期：2027-01-02
+审查分支：feature/m0-foundation（origin/feature/m0-foundation）
+审查 HEAD：b7c28a8a786d81244bc6704a414114ce6877798a（2027-01-01 23:25:33 +0800）
+审查基线：df140be（2027-01-01 审查基线）
+审查方式：只读静态审查 + 实测验证；未修改任何业务代码（复现用临时探针测试运行后已删除）
+技术栈：Spring Boot 3.5 + Spring Data JPA + PostgreSQL（集成测试为内嵌 PostgreSQL），前端 Vue 3
+
+====================================================================
+一、审查范围与变更核对
+====================================================================
+1. df140be..b7c28a8 之间仅 1 个新提交，无其他未审查提交：
+   - b7c28a8 fix(m4): 修复到货预约外键隐式锁死锁并完善锁顺序审计
+2. 变更文件共 9 个：
+   - README.md
+   - docs/技术方案-v0.1.md
+   - backend/src/main/java/com/concrete/platform/modules/m4/repository/MaterialBatchRepository.java
+   - backend/src/main/java/com/concrete/platform/modules/m4/repository/PurchaseOrderRepository.java
+   - backend/src/main/java/com/concrete/platform/modules/m4/repository/WeighRecordRepository.java
+   - backend/src/main/java/com/concrete/platform/modules/m4/service/PurchaseService.java
+   - backend/src/main/java/com/concrete/platform/modules/m4/service/StockService.java
+   - backend/src/main/java/com/concrete/platform/modules/m4/service/WeighService.java
+   - backend/src/test/java/com/concrete/platform/M4IntegrationTest.java
+3. 工作区已确认无未提交改动（git status 干净），feature/m0-foundation 最新提交即 b7c28a8。
+4. yz 仓库当前账号无读取权限，不在本次审查范围。
+
+====================================================================
+二、问题清单
+====================================================================
+
+【高-01】createAppointment 依赖无锁标量投影预读订单材料，订单在等待材料锁期间被改材料并确认后，仍会锁错材料并触发外键隐式 FOR KEY SHARE 死锁（实测 HTTP 500）
+严重级别：高（并发死锁残留，核心创建到货预约接口在合法并发操作下返回 500，预约未创建）
+文件与位置：
+  1. backend/src/main/java/com/concrete/platform/modules/m4/service/PurchaseService.java:236-241
+     - 236-238 行通过 findMaterialRefByIdAndTenantId 无锁读取订单的 materialId/siteId；
+     - 240 行按该「旧 materialId」调用 requireMaterialForUpdate 加 FOR UPDATE 锁；
+     - 241 行随后才对 PurchaseOrder 加 FOR UPDATE 锁。
+  2. backend/src/main/java/com/concrete/platform/modules/m4/service/PurchaseService.java:251
+     - 插入预约时 materialId 取锁后订单实体上的最新值 order.getMaterialId()，未与 240 行已锁材料 ID 做一致性校验。
+  3. backend/src/main/java/com/concrete/platform/modules/m4/repository/PurchaseOrderRepository.java:22-24
+     - 投影查询本身不带锁，读取结果在后续等待材料行锁期间可能过期。
+  4. backend/src/main/java/com/concrete/platform/modules/m4/service/PurchaseService.java:123-147（update 允许草稿订单修改 materialId）
+  5. backend/src/main/resources/db/migration/V9__m4_material_inventory.sql:75-77（biz_arrival_appointment 对 biz_purchase_order / biz_material_archive 的外键约束）
+  6. README.md:253、docs/技术方案-v0.1.md:778（「预约插入外键检查对 material_id 的隐式 FOR KEY SHARE 锁已在事务内提前持有，消除死锁环」的结论不完全成立）
+
+问题描述：
+  createAppointment 先在无锁状态下读取订单材料 M1，再去锁 M1，最后锁订单。若在此等待窗口内另一事务把草稿订单材料由 M1 改为 M2 并完成确认（update 允许草稿改材料，confirm 允许草稿->已确认），
+  则本事务最终取得的是「M1 的 FOR UPDATE 锁 + 订单的 FOR UPDATE 锁」，但锁后订单的 materialId 已是 M2；
+  随后插入预约（material_id = M2）时，PostgreSQL 外键检查会隐式对 M2 行申请 FOR KEY SHARE 锁。
+  此时另一个「材料 -> 订单」路径（过磅 createWeigh 或另一个 createAppointment，先持有 M2 的 FOR UPDATE 再等待订单锁）与本事务形成循环等待：
+    - 事务 A（createAppointment）：持有订单 O 的 FOR UPDATE，插入预约时等待 M2 的 FOR KEY SHARE；
+    - 事务 B（过磅/预约）：持有 M2 的 FOR UPDATE，等待订单 O 的 FOR UPDATE；
+  PostgreSQL 判定死锁并中止其中一个事务，接口返回 500。即 b7c28a8 声称消除的「外键隐式锁与 材料->订单 顺序死锁」在订单改材料场景下仍然存在。
+  这不是纯理论推演，已用确定性探针测试实测复现（见下方证据）。
+
+证据或复现方式（实测，2027-01-02）：
+  1. 准备：站点内创建供应商、材料 M1、材料 M2；创建供应商+材料 M1 的草稿采购订单 O。
+  2. 外部事务 H 执行 `select id from biz_material_archive where id = M1 for update` 并持有锁。
+  3. 线程 T1 调用 POST /api/m4/arrival-appointments（purchaseOrderId=O）。T1 无锁读到订单材料 M1 后在 M1 行锁处阻塞。
+  4. 保持 H 锁不释放，调用 PUT /api/m4/purchase-orders/{O} 将 materialId 改为 M2（返回 200），再调用 POST /api/m4/purchase-orders/{O}/confirm（返回 200）。
+  5. 事务 T2 执行 `select id from biz_material_archive where id = M2 for update` 持有 M2 行锁。
+  6. 释放 H 的 M1 锁：T1 获得 M1 锁 -> 获得订单 O 的 FOR UPDATE 锁 -> 插入预约时因外键检查申请 M2 的 FOR KEY SHARE 而被 T2 的 M2 FOR UPDATE 阻塞。
+  7. T2 再执行 `select id from biz_purchase_order where id = O for update`，被 T1 持有的订单锁阻塞；形成死锁。
+  实测结果（临时探针测试日志）：
+    - update=200 confirm=200
+    - ERROR: deadlock detected；详细：Process ... waits for ShareLock on transaction ... blocked by process ...；while locking tuple ... in relation "biz_material_archive"
+    - 触发死锁的 SQL 为预约插入的外键检查：`SELECT 1 FROM ONLY "public"."biz_material_archive" x WHERE "id" = $1 FOR KEY SHARE OF x`
+      随后的 `insert into biz_arrival_appointment (...) values (...)`
+    - T1（POST /api/m4/arrival-appointments）HTTP 状态码 = 500，查询该订单下预约数量 = 0。
+  说明：探针测试仅用于复现验证，已从仓库删除，未修改业务代码。
+
+建议修复方向：
+  1. 加锁订单后必须校验「已锁材料 ID == order.getMaterialId()」。若不一致，说明预读已过期，不得带着旧材料锁继续插入预约。
+  2. 不建议在持有订单锁后再去补锁新材料（会变成 订单 -> 材料，反向违反全局顺序，仍可死锁）。建议改为：
+     - 方案 A（推荐）：在事务边界重试——检测到材料 ID 不一致时抛出可重试业务异常（如 409「采购订单材料已变更，请重试」），由上层重开新事务重新执行「读取投影 -> 锁材料 -> 锁订单 -> 校验」；或服务层使用事务模板/循环在新事务中重试。
+     - 方案 B：若业务允许，将采购订单 materialId 设为创建后不可修改（草稿编辑只允许改数量/单价/日期/供应商/备注），从源头消除订单材料变更；需同步产品/API 文档与前端。
+  3. 在锁订单后、插入预约前加入校验代码，确保隐式 FOR KEY SHARE 一定落在当前事务已持 FOR UPDATE 的那个 materialId 上。
+  4. 补充回归测试：使用行锁编排复现「订单 A 材料被持有 -> 创建预约阻塞 -> 订单改材料 B 并确认 -> 释放 A -> 预约请求」场景，断言不出现 500（返回 200 且锁定 B，或返回 409 可重试），并覆盖与过磅/另一预约交错。
+
+【中-02】新增 2 例并发测试无法覆盖「订单改材料后确认」交错，且用例 1 依赖 Thread.sleep 存在假通过窗口，不能防止高-01 回归
+严重级别：中（测试有效性/回归保护不足；非生产逻辑缺陷，但导致 76 例全绿仍漏过实测 500 死锁）
+文件与位置：
+  backend/src/test/java/com/concrete/platform/M4IntegrationTest.java
+  1. createAppointmentLocksMaterialBeforePurchaseOrder：1487-1552（关键 1538-1539 行 `Thread.sleep(400); assertThat(appointmentFuture.isDone()).isFalse();`）
+  2. concurrentCreateAppointmentWithWeighAndPurchaseEdit：1557-1653（关键 1608-1641 行）
+  3. README.md:168（M4 20 例说明）、docs/技术方案-v0.1.md:796（测试覆盖描述）
+
+问题描述：
+  1. 用例 1 在提交预约请求后仅固定 sleep 400ms 就断言 Future 未完成；若线程调度慢、请求尚未真正到达材料锁等待点，该断言同样成立。随后取消订单快速成功（200），释放锁后预约请求才执行并因订单已取消返回 400，测试仍整体通过，但并未真正证明「预约先阻塞在材料锁而非先持订单锁」。
+  2. 用例 2 三个并发任务为：
+     - 创建到货预约（订单 poId，材料 M）；
+     - 过磅（使用 poId 下已有预约，材料 M）；
+     - 编辑另一张草稿订单 draftPoId（仍传 materialId = M，只改数量/单价）。
+     三条路径第一步都先锁同一个材料 M，实际会在材料行锁上串行化；用例既没有把某张草稿订单的 materialId 从 M1 改为 M2，也没有覆盖「createAppointment 读取旧 materialId 阻塞期间，订单改材料并确认」的关键时序，因此无法触发高-01。用例只断言不含 500、预约返回 200/400、过磅与编辑 200，且只跑 3 轮无同步屏障，无法保证真正的交错。
+  3. 实测 76 例全部通过，但同一代码在确定性探针下仍出现 500 死锁，证明现有回归测试对本次声称修复的核心场景覆盖不足。
+
+证据或复现方式：
+  - 静态核对 M4IntegrationTest.java:1608-1636 三个任务的请求参数：编辑的是独立草稿订单，materialId 与另外两条路径相同且未变更；三条路径均先执行 requireMaterialForUpdate。
+  - 实测：`mvn -B -o test` 通过 76 例；同一 HEAD 上高-01 探针测试稳定触发 PostgreSQL deadlock 与 HTTP 500。
+
+建议修复方向：
+  1. 增加确定性回归用例（不要用固定 sleep 判定成功/阻塞）：用外部事务持锁 + 轮询 pg_locks（或 CountDownLatch 配合可控事务）确认请求确实阻塞在材料行锁后再继续；覆盖「持有 M1 -> 预约请求进入 -> 订单改为 M2 并确认 -> 释放 M1 -> 启动 M2 持锁并尝试锁订单」的交错，断言无 500。
+  2. 用例 1 至少在取消订单前确认预约请求已经处于数据库等待状态（例如查询 pg_stat_activity/pg_locks 中存在等待 biz_material_archive 元组锁的会话），避免 400ms 未调度导致的假通过。
+  3. 用例 2 补充对「订单材料变更」路径或直接将改材料+确认作为并发任务之一；若保持现方案，应明确其只能覆盖同材料多路径串行化，不能作为高-01 的回归证明。
+
+【中-03】锁顺序文档与代码存在多处不一致/过时条款，且新增的过磅单锁顺序未纳入全局顺序表
+严重级别：中（规范一致性/潜在并发风险；本项为静态审查结论，未实测到新死锁）
+文件与位置：
+  1. README.md:251、docs/技术方案-v0.1.md:774-775：
+     - 仍写「单聚合根锁（...手工领用库存行等）不跨表等待」「倒冲预锁按材料 ID 升序后逐材料按 batchId 升序」；
+     - 实际 StockService.java:669-682 已在手工领用/手工指定批次及 FIFO 出库路径新增 MaterialBatch -> InventoryStock 两表加锁；StockService.java:357-362 倒冲已改为先按材料 ID 升序锁全部 MaterialBatch，再在 consume 中按材料逐行锁 InventoryStock。
+  2. README.md:251、docs/技术方案-v0.1.md:773 的全局跨表顺序仍只有 `MixRecipe -> MixRecipeVersion -> MaterialArchive -> PurchaseOrder -> ArrivalAppointment` 与库存链路 `ProductionTask -> MaterialBatch -> InventoryStock`，未把 WeighRecord 纳入；而 WeighService.java:304-315（b7c28a8 新增）实际锁顺序为 `WeighRecord -> MaterialArchive -> PurchaseOrder`。
+  3. WeighService.java:459-470（inbound 在持有 MaterialBatch 锁后于落库/flush 阶段更新 WeighRecord.status 与 PurchaseOrder.status，未见对 WeighRecord/PurchaseOrder 的显式悲观锁）及 StockService.java:640-647（markWeighReturned 在持有 MaterialBatch 锁后更新 WeighRecord）形成与上面不同的相对顺序：`MaterialBatch -> WeighRecord/PurchaseOrder`，与 createInspection 的 `WeighRecord -> MaterialArchive -> PurchaseOrder` 方向不一致，文档未登记该顺序或例外。
+  4. README.md:254、docs/技术方案-v0.1.md:779 的「任何插入/更新引用被 FOR UPDATE 锁定父行的子表前，必须先按全局顺序锁定父行」规则未说明上述 Batch -> WeighRecord/PurchaseOrder 更新属于何种例外。
+
+问题说明/影响：
+  - 现有代码路径下暂未构造出由此文档/顺序差异直接触发的死锁（createInspection 在同磅单已存在批次时会在锁材料/订单之前提前返回，限制了部分交叉），但文档同时保留「手工领用仅锁库存行」等旧规则与新的 Batch -> Stock 规则，后续按文档新增悲观锁时容易再次引入反向持锁。
+  - 过磅单行锁已实际成为 createInspection 的首个显式锁，却未写入全局顺序链路，不满足 §14.3「新增悲观锁查询须遵循以上顺序，并在代码注释或本节登记」的自我要求；inbound/退货通过 Hibernate flush 隐式获取 WeighRecord/PurchaseOrder 行锁，亦未在锁顺序文档中体现。
+  - 另外，b7c28a8 的 inspect/createInspection 加锁逻辑本身合理，但未新增「并发重复检验仅 1 次成功/不触发 uk_biz_material_batch_weigh」的并发测试（目前仅静态核对 + 既有功能用例），建议补齐。
+
+建议修复方向：
+  1. 更新 README 与技术方案 §14.3：删除/修正「手工领用仅锁库存行」「倒冲预锁逐材料按 batchId」等已过时表述，统一改为当前实现（手工领用/出库先锁 MaterialBatch 再锁 InventoryStock；倒冲先按材料 ID 升序锁各材料批次再锁库存行）。
+  2. 将 WeighRecord 纳入全局锁顺序（例如明确 `WeighRecord -> MaterialArchive -> PurchaseOrder -> ArrivalAppointment`），或者调整实现使过磅检验路径与批量/库存链路保持可证明的一致顺序；对 inbound / markWeighReturned 的隐式更新明确登记例外或改为显式按约定顺序加锁。
+  3. 为 inspection 并发重复提交补一条并发用例（6 并发 POST /api/m4/inspections，仅 1 次 200，其余 400，不出现 500/唯一约束异常）。
+
+====================================================================
+三、验证结果与结论（区分实测与静态审查）
+====================================================================
+【实测结果】
+1. 后端全量测试：在 /workspace/jay-7y6k566q/backend 执行
+   `JAVA_HOME=/home/trae/tools/jdk17 PATH=/home/trae/tools/jdk17/bin:/home/trae/tools/maven/bin:$PATH mvn -B -o test`
+   结果：Tests run: 76, Failures: 0, Errors: 0, Skipped: 0；BUILD SUCCESS（2027-01-02 23:16）。
+   其中 M4IntegrationTest 20 例（与 README/技术方案一致）、M3IntegrationTest 9 例，其余既有用例均通过。
+2. 前端构建：在 /workspace/jay-7y6k566q/frontend 执行 `npm ci --offline` 后 `npm run build`
+   结果：EXIT=0；vue-tsc --noEmit 与 vite build 均通过（仅 Element Plus 主包 chunk > 500 kB 提示）。
+3. 确定性死锁探针（临时测试，运行后已删除）：
+   - 按高-01 步骤在 HEAD b7c28a8 上实测复现 PostgreSQL `deadlock detected`（biz_material_archive 外键 FOR KEY SHARE 与另一事务 FOR UPDATE 循环等待）；
+   - createAppointment 请求返回 HTTP 500，预约未创建；
+   - 证明后端 76 例全绿并不能证明 createAppointment 死锁已彻底消除。
+
+【静态审查结论】
+1. 上期修复成立的部分（正常路径）：
+   - PurchaseService.update / createWeigh / createAppointment 正常路径均按 `MaterialArchive -> PurchaseOrder -> ArrivalAppointment` 顺序显式加锁；createAppointment 已在预约插入前显式持有订单与当前材料锁，普通场景下消除了外键 KEY SHARE 反向加锁。
+   - WeighService.createInspection 先锁过磅单再锁材料、采购订单，从逻辑上串行化同一磅单并发检验，避免 uk_biz_material_batch_weigh 唯一约束并发冲突；对已锁定磅单的状态/批次存在性校验在锁内完成，逻辑成立（但缺少并发用例，见中-03）。
+   - StockService 各扣减/入库路径静态核对已按 Batch -> Stock 顺序加锁（backflush 按材料 ID 升序预锁批次；FIFO 先锁材料全部批次再锁库存；指定批次先锁批次再锁库存；盘点/损耗/退货/入库均在批次锁内处理库存与流水），未发现新的已证实死锁；biz_stock_ledger 外键引用的批次/材料在写流水前已持有对应批次锁。
+2. 上期修复未完全成立的部分：
+   - createAppointment 因预读投影不在锁内、且锁订单后未校验材料 ID 是否变化，仍可在「草稿改材料 + 确认」并发窗口锁错材料并触发死锁 500（高-01，已实测）。
+   - 新增测试未覆盖该窗口，且用例 1 存在 sleep 假通过窗口（中-02，已静态核对并由探针反证）。
+   - 锁顺序文档存在过时条款和 WeighRecord 未登记问题（中-03，静态）。
+3. 结论：本次存在高/中危问题，不能给出「今日代码检查通过」结论；建议先修复高-01 并补齐回归测试，再同步修订文档与测试后再复审。
