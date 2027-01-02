@@ -1535,7 +1535,8 @@ class M4IntegrationTest extends AbstractIntegrationTest {
                                     "vehicleNo", "京N00001"
                             ))))
                     .andReturn().getResponse().getStatus());
-            Thread.sleep(400);
+            // 通过 pg_stat_activity 等待数据库实际出现材料行 FOR UPDATE 锁等待，避免固定 sleep 假通过
+            assertThat(awaitMaterialLockWait()).as("创建到货预约应在材料行锁上等待").isTrue();
             assertThat(appointmentFuture.isDone()).isFalse();
 
             // 此时取消采购单（仅锁订单行）应立即成功；若预约创建先锁订单则会阻塞导致超时
@@ -1550,6 +1551,84 @@ class M4IntegrationTest extends AbstractIntegrationTest {
             holder.get(10, TimeUnit.SECONDS);
         } finally {
             release.countDown();
+            pool.shutdownNow();
+        }
+    }
+
+    @Test
+    void createAppointmentRejectsOrderMaterialChangedWhileWaiting() throws Exception {
+        String adminToken = loginAsAdmin();
+        String suffix = uniqueSuffix();
+        long supplierId = createSupplier(adminToken, "SUP-MC-" + suffix, "改材料窗口供应商", null);
+        long materialA = createMaterial(adminToken, "窗口材料A-" + suffix, "CEMENT", "吨", 0, null);
+        long materialB = createMaterial(adminToken, "窗口材料B-" + suffix, "SAND", "吨", 0, null);
+        MvcResult poResult = mockMvc.perform(post("/api/m4/purchase-orders")
+                        .header("Authorization", bearer(adminToken))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json(Map.of(
+                                "supplierId", supplierId,
+                                "materialId", materialA,
+                                "quantity", 50,
+                                "unitPrice", 420,
+                                "orderDate", "2027-01-02"
+                        ))))
+                .andExpect(status().isOk())
+                .andReturn();
+        long poId = readBody(poResult).path("data").path("id").asLong();
+
+        ExecutorService pool = Executors.newFixedThreadPool(4);
+        CountDownLatch aLocked = new CountDownLatch(1);
+        CountDownLatch releaseA = new CountDownLatch(1);
+        CountDownLatch bLocked = new CountDownLatch(1);
+        CountDownLatch releaseB = new CountDownLatch(1);
+        Future<?> holderA = holdMaterialLock(pool, materialA, aLocked, releaseA);
+        try {
+            assertThat(aLocked.await(5, TimeUnit.SECONDS)).isTrue();
+            // 预约创建先无锁读取订单材料 A，随后阻塞在材料 A 行锁上
+            Future<Integer> appointmentFuture = pool.submit(() -> mockMvc.perform(post("/api/m4/arrival-appointments")
+                            .header("Authorization", bearer(adminToken))
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content(json(Map.of(
+                                    "purchaseOrderId", poId,
+                                    "appointmentTime", "2027-01-03T02:00:00Z",
+                                    "vehicleNo", "京Q00001"
+                            ))))
+                    .andReturn().getResponse().getStatus());
+            assertThat(awaitMaterialLockWait()).as("创建到货预约应在材料 A 行锁上等待").isTrue();
+
+            // 等待期间把草稿订单材料改为 B 并确认
+            mockMvc.perform(put("/api/m4/purchase-orders/" + poId)
+                            .header("Authorization", bearer(adminToken))
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content(json(Map.of(
+                                    "supplierId", supplierId,
+                                    "materialId", materialB,
+                                    "quantity", 50,
+                                    "unitPrice", 420,
+                                    "orderDate", "2027-01-02"
+                            ))))
+                    .andExpect(status().isOk());
+            mockMvc.perform(post("/api/m4/purchase-orders/" + poId + "/confirm")
+                            .header("Authorization", bearer(adminToken)))
+                    .andExpect(status().isOk());
+
+            // 持有材料 B 行锁（模拟另一条「材料 B -> 订单」路径），释放材料 A 后预约应立即因材料不一致被拒，
+            // 不得对材料 B 触发隐式外键锁等待，更不得与另一路径构成死锁
+            Future<?> holderB = holdMaterialLock(pool, materialB, bLocked, releaseB);
+            assertThat(bLocked.await(5, TimeUnit.SECONDS)).isTrue();
+            releaseA.countDown();
+            assertThat(appointmentFuture.get(5, TimeUnit.SECONDS)).isEqualTo(409);
+            releaseB.countDown();
+            holderA.get(5, TimeUnit.SECONDS);
+            holderB.get(5, TimeUnit.SECONDS);
+
+            mockMvc.perform(get("/api/m4/arrival-appointments").param("purchaseOrderId", String.valueOf(poId))
+                            .header("Authorization", bearer(adminToken)))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.data.total").value(0));
+        } finally {
+            releaseA.countDown();
+            releaseB.countDown();
             pool.shutdownNow();
         }
     }
@@ -1653,6 +1732,46 @@ class M4IntegrationTest extends AbstractIntegrationTest {
     }
 
     // ---------- helpers ----------
+
+    /**
+     * 轮询 pg_stat_activity，等待某个活动会话在材料档案行 FOR UPDATE 锁上阻塞。
+     */
+    private boolean awaitMaterialLockWait() throws Exception {
+        long deadline = System.currentTimeMillis() + 5000;
+        while (System.currentTimeMillis() < deadline) {
+            Integer waiting = jdbcTemplate.queryForObject(
+                    "select count(*) from pg_stat_activity where datname = current_database() "
+                            + "and pid <> pg_backend_pid() and state = 'active' and wait_event_type = 'Lock' "
+                            + "and query ilike '%biz_material_archive%' "
+                            + "and (query ilike '%for no key update%' or query ilike '%for update%')",
+                    Integer.class);
+            if (waiting != null && waiting > 0) {
+                return true;
+            }
+            Thread.sleep(25);
+        }
+        return false;
+    }
+
+    /**
+     * 在独立事务中持有材料行 FOR UPDATE 锁，直到 release 释放。
+     */
+    private Future<?> holdMaterialLock(ExecutorService pool, long materialId, CountDownLatch locked,
+                                       CountDownLatch release) {
+        return pool.submit(() -> {
+            new TransactionTemplate(transactionManager).executeWithoutResult(status -> {
+                jdbcTemplate.queryForObject("select id from biz_material_archive where id = ? for update",
+                        Long.class, materialId);
+                locked.countDown();
+                try {
+                    release.await(20, TimeUnit.SECONDS);
+                } catch (InterruptedException ex) {
+                    Thread.currentThread().interrupt();
+                }
+            });
+            return null;
+        });
+    }
 
     /**
      * 在独立事务中持有材料行 FOR UPDATE 锁，验证目标操作会阻塞等待锁释放后再执行。

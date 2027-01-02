@@ -638,6 +638,8 @@ public class StockService {
     }
 
     private void markWeighReturned(MaterialBatch batch, LoginUser current) {
+        // 隐式更新顺序（NO KEY UPDATE）：退货已持有 MaterialBatch -> InventoryStock 锁，
+        // 随后更新过磅单状态；全局登记顺序为 Batch -> Stock ->（隐式）WeighRecord。
         WeighRecord weigh = weighRecordRepository.findByIdAndTenantId(batch.getWeighRecordId(), batch.getTenantId())
                 .orElse(null);
         if (weigh != null && !"RETURNED".equals(weigh.getStatus())) {

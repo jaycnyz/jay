@@ -456,6 +456,8 @@ public class WeighService {
         batch.setUpdatedBy(current.getId());
         batchRepository.save(batch);
         stockService.receiveInbound(batch, current);
+        // 隐式更新顺序（NO KEY UPDATE）：入库已持有 MaterialBatch -> InventoryStock 锁，
+        // 随后更新过磅单与采购订单状态；全局登记顺序为 Batch -> Stock ->（隐式）WeighRecord -> PurchaseOrder。
         WeighRecord weigh = weighRepository.findByIdAndTenantId(batch.getWeighRecordId(), batch.getTenantId())
                 .orElse(null);
         if (weigh != null) {

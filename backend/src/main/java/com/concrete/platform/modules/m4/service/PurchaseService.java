@@ -237,8 +237,13 @@ public class PurchaseService {
                 .findMaterialRefByIdAndTenantId(request.purchaseOrderId(), tenantId)
                 .orElseThrow(() -> BizException.notFound("采购订单不存在"));
         scopeService.assertSiteAccess(current, orderRef.getSiteId());
-        archiveService.requireMaterialForUpdate(orderRef.getMaterialId(), current);
+        MaterialArchive material = archiveService.requireMaterialForUpdate(orderRef.getMaterialId(), current);
         PurchaseOrder order = requirePurchaseOrder(request.purchaseOrderId(), current);
+        // 锁内复核：等待锁期间草稿订单可能被改材料并确认，若仍按旧材料插入预约会对新材料产生隐式外键锁，
+        // 与「材料 -> 订单」路径形成死锁；材料不一致时直接拒绝，由调用方刷新后按新材料重新加锁重试。
+        if (!order.getMaterialId().equals(material.getId())) {
+            throw BizException.conflict("采购订单材料已变更，请刷新后重试");
+        }
         if (!"CONFIRMED".equals(order.getStatus())) {
             throw BizException.badRequest("仅已下单确认的采购订单可创建到货预约");
         }
